@@ -5,6 +5,7 @@ import JSZip from "jszip";
 import { fetchCoupangOrders, getCoupangHealth } from "./coupang-client.js";
 import { normalizeText, invoiceValueIssues, carrierName, parseInvoiceFile, planInvoiceImport, fulfillmentIssues, csBlockedIds, mergeSyncedOrder, safeFileName, safeSheetName, validateBackup } from "./reliability.js";
 import AutomationPanel from "./AutomationPanel.jsx";
+import { rankProductOpportunities, calculateWithdrawableCash } from "./commerce-intelligence.js";
 import "./style.css";
 
 const STORAGE_PREFIX = "sellerflow_v2_";
@@ -26,6 +27,8 @@ const menus = [
   ["정산 분석", "▥"],
   ["성과 분석", "◈"],
   ["마진 계산기", "₩"],
+  ["상품 기회 분석", "◇"],
+  ["자금 관리", "▣"],
   ["설정", "⚙"],
 ];
 
@@ -201,6 +204,13 @@ const defaultSettings = {
   autoPurchaseDispatch: true, purchaseDispatchEndpoint: "/api/purchase-dispatch", purchaseDispatchRetryLimit: 3,
   privacyMasking: true, dataRetentionDays: 180, autoRetentionCleanup: false, autoBackupMinutes: 15,
   dashboardCards: ["연결 필요","발주 대기","운송장 대기","쿠팡 등록 가능","CS 마감 임박","운영 위험"],
+  commerceCandidates: [],
+  financeInputs: {
+    confirmedCash: null, settledPayouts: null, expectedSettlement: 0,
+    committedPurchaseCosts: null, unrecoveredPurchaseCosts: null,
+    refundReserve: null, taxReserve: null, operatingReserve: 0,
+    minimumWorkingCapital: null,
+  },
   dataVersion: DATA_VERSION,
 };
 
@@ -361,6 +371,8 @@ function formatCountdown(minutes) {
 function roleCanAccess(role, name) {
   if (role === "관리자") return true;
   if (name === "설정") return true;
+  if (name === "자금 관리") return role === "관리자";
+  if (name === "상품 기회 분석") return ["관리자", "조회 전용"].includes(role);
   if (role === "발주 담당") return name !== "CS 관리";
   if (role === "CS 담당") return !["발주 관리","운송장 관리","도매처 관리"].includes(name);
   if (role === "조회 전용") return ["대시보드","운영 센터","주문내역","정산 분석","성과 분석"].includes(name);
@@ -783,6 +795,8 @@ function App() {
           {page === "정산 분석" && <SettlementPage {...shared} />}
           {page === "성과 분석" && <InsightsPage {...shared} />}
           {page === "마진 계산기" && <MarginPage />}
+          {page === "상품 기회 분석" && <OpportunityPage settings={settings} setSettings={setSettings} />}
+          {page === "자금 관리" && <FinancePage settings={settings} setSettings={setSettings} />}
           {page === "설정" && <SettingsPage {...shared} />}
         </section>
         <div className="mobileQuickActions"><button onClick={() => openPage("주문내역")}>주문</button><button onClick={() => openPage("발주 관리")}>발주</button><button onClick={() => openPage("운송장 관리")}>송장</button><button onClick={() => openPage("CS 관리")}>CS</button></div>
@@ -1839,6 +1853,97 @@ function InsightsPage({ orders, products, suppliers, invoices, returnCases, inqu
   const exportSupplier=()=>{const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(supplierRows.map(r=>({도매처:r.name,주문:r.orders,매출:r.revenue,송장확보율:r.invoiceRate,품질오배송파손:r.problems}))),"도매처성과");XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(productRows.map(r=>({상품:r.name,주문:r.orders,매출:r.revenue,예상이익:Math.round(r.profit),이익률:r.margin,CS:r.cs}))),"상품성과");XLSX.writeFile(wb,`SellerFlow_성과_${range}일.xlsx`)};
   const exportTax=()=>{const rows=filtered.map(o=>{const p=products.find(x=>x.name===o.product);return {주문번호:o.id,일자:o.date,매출:Number(o.saleAmount||0)*Number(o.qty||1),매입원가:Number(p?.cost||0)*Number(o.qty||1),배송비:Number(p?.shippingCost||0),수수료추정:Math.round(Number(o.saleAmount||0)*Number(o.qty||1)*Number(p?.feeRate??10)/100),도매처:o.supplier}});const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),"세금정리용");XLSX.writeFile(wb,`SellerFlow_세금정리_${range}일.xlsx`)};
   return <><PageHead title="성과 분석" description="도매처·상품별 성과, 기간 비교, 도매처 정산, 세금 정리용 데이터를 확인합니다." actions={<><div className="tabs">{[7,15,30,90].map(n=><button key={n} className={range===n?"on":""} onClick={()=>setRange(n)}>{n}일</button>)}</div><button className="secondary" onClick={exportSupplier}>성과 Excel</button><button className="secondary" onClick={exportTax}>세금 정리 Excel</button></>}/><div className="cards"><MiniStat title="이번 기간 매출" value={money(current)} text/><MiniStat title="이전 기간 매출" value={money(previous)} text/><MiniStat title="기간 증감" value={change===null?"비교자료 부족":`${change>0?"+":""}${change}%`} text/><MiniStat title="도매처 수" value={suppliers.length}/></div><div className="operationsGrid"><div className="panel"><div className="panelHead"><div><h2>도매처 성과 / 정산</h2><p>주문·매출·송장확보·품질 문제</p></div></div><div className="table"><table><thead><tr><th>도매처</th><th>주문</th><th>발주액 추정</th><th>매출</th><th>송장확보율</th><th>품질/오배송/파손</th><th>평균 회신</th></tr></thead><tbody>{supplierRows.map(r=>{const cost=filtered.filter(o=>o.supplier===r.name).reduce((a,o)=>{const p=products.find(x=>x.name===o.product);return a+Number(p?.cost||0)*Number(o.qty||1)},0);return <tr key={r.name}><td><b>{r.name}</b></td><td>{r.orders}</td><td>{money(cost)}</td><td>{money(r.revenue)}</td><td>{r.invoiceRate}%</td><td>{r.problems}건</td><td>{r.avgReply===null?"자료부족":`${r.avgReply}시간`}</td></tr>})}</tbody></table></div></div><div className="panel"><div className="panelHead"><div><h2>상품 성과</h2><p>겉매출이 아닌 예상이익·CS까지 함께 확인</p></div></div><div className="table"><table><thead><tr><th>상품</th><th>주문</th><th>매출</th><th>예상이익</th><th>이익률</th><th>CS</th></tr></thead><tbody>{productRows.map(r=><tr key={r.name}><td><b>{r.name}</b></td><td>{r.orders}</td><td>{money(r.revenue)}</td><td className={r.profit<0?"dangerText":"okText"}>{money(Math.round(r.profit))}</td><td>{r.margin}%</td><td>{r.cs}건</td></tr>)}</tbody></table></div></div></div><p className="securityNote">성과·정산·세금용 수치는 MVP 추정치입니다. 실제 쿠팡 정산/세무 신고 자료와 대조해야 합니다.</p></>;
+}
+
+
+function OpportunityPage({ settings, setSettings }) {
+  const empty = { name:"", sellingPrice:"", supplierCost:"", inboundShippingCost:"0", outboundShippingCost:"0", packagingCost:"0", adCostPerOrder:"0", otherCost:"0", feeRate:"10", expectedRefundRate:"", demandScore:"", competitionScore:"", supplierReliability:"", seasonFit:"", shippingRisk:"", supplierAvailable:false, complianceVerified:false, demandSource:"", competitionSource:"" };
+  const [draft, setDraft] = useState(empty);
+  const candidates = Array.isArray(settings.commerceCandidates) ? settings.commerceCandidates : [];
+  const ranked = rankProductOpportunities(candidates);
+  const update = (key, value) => setDraft(prev => ({ ...prev, [key]: value }));
+  const addCandidate = (event) => {
+    event.preventDefault();
+    if (!draft.name.trim()) return alert("상품명을 입력해 주세요.");
+    const candidate = {
+      id: `OPP-${Date.now()}`, name: draft.name.trim(),
+      sellingPrice: Number(draft.sellingPrice), supplierCost: Number(draft.supplierCost),
+      inboundShippingCost: Number(draft.inboundShippingCost), outboundShippingCost: Number(draft.outboundShippingCost),
+      packagingCost: Number(draft.packagingCost), adCostPerOrder: Number(draft.adCostPerOrder), otherCost: Number(draft.otherCost),
+      feeRate: Number(draft.feeRate), expectedRefundRate: Number(draft.expectedRefundRate),
+      demandScore: Number(draft.demandScore), competitionScore: Number(draft.competitionScore),
+      supplierReliability: Number(draft.supplierReliability), seasonFit: Number(draft.seasonFit),
+      shippingRisk: Number(draft.shippingRisk), supplierAvailable: draft.supplierAvailable,
+      complianceVerified: draft.complianceVerified,
+      evidence: { demand: { source: draft.demandSource.trim() }, competition: { source: draft.competitionSource.trim() } }
+    };
+    setSettings(prev => ({ ...prev, commerceCandidates: [...(prev.commerceCandidates || []), candidate] }));
+    setDraft(empty);
+  };
+  const removeCandidate = id => setSettings(prev => ({ ...prev, commerceCandidates: (prev.commerceCandidates || []).filter(item => item.id !== id) }));
+  return <>
+    <PageHead title="상품 기회 분석" description="수요·경쟁·공급 안정성·계절성·배송 위험과 주문당 예상이익을 함께 평가합니다. 근거가 부족한 상품은 자동으로 보류합니다." />
+    <form className="panel" onSubmit={addCandidate}>
+      <div className="panelHead"><div><h2>분석할 상품 등록</h2><p>점수는 조사 근거를 입력한 뒤 비교하기 위한 내부 참고치입니다. 실제 판매량이나 쿠팡 노출을 보장하지 않습니다.</p></div></div>
+      <div className="formGrid">
+        <Field label="상품명"><input required value={draft.name} onChange={e=>update("name",e.target.value)} placeholder="예: 산지직송 사과 5kg" /></Field>
+        <Field label="판매 예정가"><input required type="number" min="1" value={draft.sellingPrice} onChange={e=>update("sellingPrice",e.target.value)} /></Field>
+        <Field label="도매 공급 원가"><input required type="number" min="0" value={draft.supplierCost} onChange={e=>update("supplierCost",e.target.value)} /></Field>
+        <Field label="입고·추가 배송비"><input required type="number" min="0" value={draft.inboundShippingCost} onChange={e=>update("inboundShippingCost",e.target.value)} /></Field>
+        <Field label="고객 배송비"><input required type="number" min="0" value={draft.outboundShippingCost} onChange={e=>update("outboundShippingCost",e.target.value)} /></Field>
+        <Field label="포장비"><input required type="number" min="0" value={draft.packagingCost} onChange={e=>update("packagingCost",e.target.value)} /></Field>
+        <Field label="주문당 광고비"><input required type="number" min="0" value={draft.adCostPerOrder} onChange={e=>update("adCostPerOrder",e.target.value)} /></Field>
+        <Field label="기타 변동비"><input required type="number" min="0" value={draft.otherCost} onChange={e=>update("otherCost",e.target.value)} /></Field>
+        <Field label="쿠팡 수수료율 (%)"><input required type="number" min="0" max="100" value={draft.feeRate} onChange={e=>update("feeRate",e.target.value)} /></Field>
+        <Field label="예상 환불률 (%)"><input required type="number" min="0" max="100" value={draft.expectedRefundRate} onChange={e=>update("expectedRefundRate",e.target.value)} /></Field>
+        <Field label="수요 점수 (0~100)"><input required type="number" min="0" max="100" value={draft.demandScore} onChange={e=>update("demandScore",e.target.value)} /></Field>
+        <Field label="경쟁 여유도 (0~100)"><input required type="number" min="0" max="100" value={draft.competitionScore} onChange={e=>update("competitionScore",e.target.value)} /></Field>
+        <Field label="도매처 신뢰도 (0~100)"><input required type="number" min="0" max="100" value={draft.supplierReliability} onChange={e=>update("supplierReliability",e.target.value)} /></Field>
+        <Field label="계절 적합도 (0~100)"><input required type="number" min="0" max="100" value={draft.seasonFit} onChange={e=>update("seasonFit",e.target.value)} /></Field>
+        <Field label="배송 위험도 (0~100, 높을수록 위험)"><input required type="number" min="0" max="100" value={draft.shippingRisk} onChange={e=>update("shippingRisk",e.target.value)} /></Field>
+        <Field label="수요 데이터 출처"><input value={draft.demandSource} onChange={e=>update("demandSource",e.target.value)} placeholder="조사한 자료명·URL 등" /></Field>
+        <Field label="경쟁 데이터 출처"><input value={draft.competitionSource} onChange={e=>update("competitionSource",e.target.value)} placeholder="검색 결과 조사 자료 등" /></Field>
+      </div>
+      <div className="toggleGrid opportunityChecks"><label><input type="checkbox" checked={draft.supplierAvailable} onChange={e=>update("supplierAvailable",e.target.checked)} /> 도매처 공급 가능 여부 확인</label><label><input type="checkbox" checked={draft.complianceVerified} onChange={e=>update("complianceVerified",e.target.checked)} /> 상품 표시·판매 요건 확인</label></div>
+      <div className="formActions left"><button type="submit">상품 분석에 추가</button></div>
+    </form>
+    <div className="panel"><div className="panelHead"><div><h2>상품 기회 순위</h2><p>근거가 부족하거나 공급·표시 요건이 확인되지 않은 상품은 점수가 높아도 보류됩니다.</p></div></div>
+      {!ranked.length ? <div className="emptyLine">아직 분석한 상품이 없습니다. 위에서 상품을 추가해 주세요.</div> : <div className="table"><table><thead><tr><th>상품</th><th>점수</th><th>추천</th><th>주문당 예상이익</th><th>데이터 완성도</th><th>보류 사유</th><th>관리</th></tr></thead><tbody>{ranked.map(r=><tr key={r.id}><td><b>{r.name}</b></td><td>{r.score}/100</td><td><Tag>{r.recommendation}</Tag></td><td className={r.economics.expectedContribution<0?"dangerText":"okText"}>{money(Math.round(r.economics.expectedContribution))}</td><td>{r.dataCompleteness}%</td><td>{r.blockers.length ? r.blockers.join(" · ") : "필수 확인 완료"}</td><td><button className="secondary" onClick={()=>removeCandidate(r.id)}>삭제</button></td></tr>)}</tbody></table></div>}
+    </div>
+    <p className="securityNote">점수는 입력값을 가중 합산한 내부 선별 지표입니다. 수요·경쟁 점수는 실제 조사 자료에 근거해 입력해야 하며, 자동으로 시장 데이터를 수집한 결과가 아닙니다.</p>
+  </>;
+}
+
+function FinancePage({ settings, setSettings }) {
+  const defaults = defaultSettings.financeInputs;
+  const values = { ...defaults, ...(settings.financeInputs || {}) };
+  const fields = [
+    ["confirmedCash","현재 사업 계좌 잔액", "은행 계좌에서 실제 확인한 잔액"],
+    ["settledPayouts","정산 완료·계좌 미입금액", "계좌 잔액에 아직 포함되지 않은 확정 정산액만 입력"],
+    ["expectedSettlement","향후 정산 예정액", "참고용이며 인출 가능 금액에는 포함하지 않음"],
+    ["committedPurchaseCosts","발주 확정·미지급 원가", "공급처에 지급하기로 확정했지만 아직 지급하지 않은 금액"],
+    ["unrecoveredPurchaseCosts","지급 완료·미회수 발주비", "이미 지급했지만 판매대금 등으로 아직 회수되지 않은 금액"],
+    ["refundReserve","반품·환불 위험 예비금", "예상 환불·재배송·회수 비용을 보수적으로 확보"],
+    ["taxReserve","세금 예비금", "세무 확인 전까지 별도로 남겨둘 금액"],
+    ["operatingReserve","기타 운영비 예비금", "포장·시스템·광고 등 아직 반영하지 않은 운영비"],
+    ["minimumWorkingCapital","최소 유지 운전자금", "다음 발주와 배송을 위해 계좌에 남겨둘 최소 금액"]
+  ];
+  const result = calculateWithdrawableCash(values);
+  const update = (key, raw) => setSettings(prev => ({ ...prev, financeInputs: { ...defaultSettings.financeInputs, ...(prev.financeInputs || {}), [key]: raw === "" ? null : Math.max(0, Number(raw)) } }));
+  return <>
+    <PageHead title="자금 관리" description="실제 현금과 정산 예정액을 분리하고, 발주·환불·세금·운영비와 최소 운전자금을 제외한 인출 가능 금액을 계산합니다." />
+    <div className="cards">
+      <MiniStat title="현재 확인된 자금" value={money(result.confirmedFunds)} text />
+      <MiniStat title="향후 정산 예정 (참고)" value={money(result.expectedSettlement)} text />
+      <MiniStat title="운전자금 차감 전 잔액" value={money(result.availableBeforeWorkingCapital)} text />
+      <MiniStat title="인출 가능 추정액" value={result.requiresReview ? "확인 필요" : money(result.withdrawableNow)} text />
+    </div>
+    <div className="panel"><div className="panelHead"><div><h2>자금 현황 입력</h2><p>모든 금액은 실제 장부·계좌·발주 내역을 확인해 입력하세요. 미입력 항목이 있으면 인출 결정을 보류합니다.</p></div></div>
+      <div className="formGrid">{fields.map(([key,label,help])=><Field key={key} label={label}><input type="number" min="0" step="1" value={values[key] ?? ""} onChange={e=>update(key,e.target.value)} placeholder="확인한 금액 입력" /><small className="subText">{help}</small></Field>)}</div>
+      <div className="financeResult"><b>{result.requiresReview ? "입력 확인 필요" : result.workingCapitalShortfall > 0 ? "운전자금 부족" : "계산상 인출 가능"}</b><strong>{result.requiresReview ? "확인 필요" : money(result.withdrawableNow)}</strong><p>{result.requiresReview ? "필수 자금 항목이 비어 있습니다. 모든 항목을 확인하기 전에는 인출하지 마세요." : result.workingCapitalShortfall > 0 ? `최소 운전자금보다 ${money(result.workingCapitalShortfall)} 부족합니다.` : "계산 결과는 추정치이며 실제 인출 전 계좌·정산·발주 자료를 다시 대조해야 합니다."}</p></div>
+      <p className="securityNote">중복 차감을 막기 위해 ‘발주 확정·미지급’과 ‘지급 완료·미회수 발주비’는 서로 겹치지 않게 입력하고, 최소 유지 운전자금에도 같은 비용을 중복 포함하지 마세요. 향후 정산 예정액은 현재 보유 자금으로 계산하지 않습니다. 이 화면은 세무·회계 확정 자료가 아닙니다.</p>
+    </div>
+  </>;
 }
 
 function MarginPage() {

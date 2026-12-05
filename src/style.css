@@ -233,3 +233,14 @@ html[data-theme="dark"] .dispatchStatus.failed{background:#44252b;color:#ff9bab}
   width: auto !important;
   height: auto !important;
 }
+
+
+/* Commerce intelligence pages */
+.opportunityChecks{display:flex;flex-wrap:wrap;gap:18px;margin:16px 0 4px;color:var(--text,#333)}
+.opportunityChecks label{display:flex;align-items:center;gap:8px;font-size:13px}
+.financeResult{display:flex;flex-direction:column;gap:8px;margin-top:18px;padding:20px;border:1px solid #d9e5df;border-radius:14px;background:#f5faf7}
+.financeResult strong{font-size:30px;letter-spacing:-1px}
+.financeResult p{margin:0;color:#657267;font-size:13px;line-height:1.6}
+html[data-theme="dark"] .financeResult{background:#18251f;border-color:#304b3d;color:#e7eaf0}
+html[data-theme="dark"] .financeResult p{color:#a9b9af}
+@media(max-width:700px){.financeResult strong{font-size:25px}.opportunityChecks{flex-direction:column;gap:10px}}
