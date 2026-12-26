@@ -1,3 +1,4 @@
+import {blockHosted} from "../server/release-lock.js";
 import { validateBackup } from "../src/reliability.js";
 import { requireAuth, sameOrigin } from "./_auth.js";
 
@@ -27,6 +28,7 @@ function headers(key, extra = {}) {
 }
 
 export default async function handler(req, res) {
+  if(blockHosted(req,res,'state'))return;
   if (!["GET", "PUT"].includes(req.method)) {
     return res.status(405).json({
       ok: false,

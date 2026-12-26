@@ -1,3 +1,4 @@
+import {confirmReply} from "../src/commerce-control.js";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -5,7 +6,7 @@ import crypto from "node:crypto";
 import XLSX from "xlsx-js-style";
 import {PGlite} from "@electric-sql/pglite";
 import {createWing,parseLosslessJson,wingJson,wingInteger,wingCourier,normalizeBox,AutomationError} from "../server/wing.js";
-import {runAutomation,jobId,createSupplierSender,purchaseIssues,mergeBoxes} from "../server/engine.js";
+import {runAutomation,jobId,createSupplierSender,purchaseIssues,mergeBoxes,planJobs} from "../server/engine.js";
 import {createAutomationHandler} from "../api/automation.js";
 const now=()=>new Date("2026-11-14T10:00:00Z");
 const boxId="642538971006401429",orderId="4000019469460",itemId="3823839899";
@@ -37,8 +38,7 @@ test("PGlite real SQL: full order→purchase→webhook→invoice pipeline is ide
   const req={method:"POST",query:{action:"inbox"},headers:{"x-sellerflow-supplier-key":"fixture-supplier-key"},body:{supplierName:"A농장",eventId:"event-1",rows:[{id:s.orders[0].id,carrier:"CJ",invoice:"123456789012"}]}};
   const r={status(n){this.code=n;return this;},json(v){this.value=v;return this;}};
   await handler(req,r);assert.equal(r.code,202);await handler(req,r);assert.equal(r.code,202);
-  await h.tick();s=(await h.store.load()).state;assert.equal(s.invoices[0].status,"등록대기");
-  await h.tick();s=(await h.store.load()).state;assert.equal(s.invoices[0].status,"등록완료");assert.equal(h.registers,1);
+  await h.tick({maxJobs:2});s=(await h.store.load()).state;assert.equal(s.invoices[0].status,"등록완료");assert.equal(h.registers,1);
   await h.tick();assert.equal(h.sends,1);assert.equal(h.registers,1);assert.equal((await h.store.jobs()).filter(j=>j.status==="succeeded").length,3);
  }finally{await h.close();}
 });
@@ -66,7 +66,7 @@ test("Wing HTTP200 partial failure is not invoice success",async()=>{const wing=
 test("Wing HMAC includes method path and encoded query, IDs stay exact",async()=>{let captured;const wing=createWing({env:{COUPANG_VENDOR_ID:"A1",COUPANG_ACCESS_KEY:"access",COUPANG_SECRET_KEY:"secret"},now,fetchImpl:async(url,opts)=>{captured={url,opts};return{ok:true,status:200,text:async()=>`{"code":"200","data":{"responseList":[{"shipmentBoxId":${boxId},"succeed":true,"resultCode":"OK"}]}}`};}});await wing.acknowledge(boxId);assert.match(captured.opts.body,new RegExp('\\['+boxId+'\\]'));const date="261114T100000Z",path="/v2/providers/openapi/apis/api/v4/vendors/A1/ordersheets/acknowledgement";const sig=crypto.createHmac("sha256","secret").update(date+"PATCH"+path).digest("hex");assert.ok(captured.opts.headers.Authorization.endsWith(sig));});
 test("Wing order pagination consumes all pages without truncation",async()=>{const urls=[];const wing=createWing({env:{COUPANG_VENDOR_ID:"A",COUPANG_ACCESS_KEY:"K",COUPANG_SECRET_KEY:"S"},fetchImpl:async(url)=>{urls.push(url);return{ok:true,status:200,text:async()=>JSON.stringify({code:200,data:[{shipmentBoxId:String(urls.length)}],nextToken:urls.length===1?"token+1":""})};}});const list=await wing.listOrders({from:"2026-11-13",to:"2026-11-14"});assert.equal(list.length,2);assert.match(urls[1],/nextToken=token%2B1/);assert.match(urls[0],/createdAtFrom=2026-11-13%2B09%3A00/);});
 test("Wing repeated page token fails rather than infinite loop",async()=>{const wing=createWing({env:{COUPANG_VENDOR_ID:"A",COUPANG_ACCESS_KEY:"K",COUPANG_SECRET_KEY:"S"},fetchImpl:async()=>({ok:true,status:200,text:async()=>JSON.stringify({code:200,data:[],nextToken:"same"})})});await assert.rejects(()=>wing.listOrders({from:"2026-11-13",to:"2026-11-14"}),e=>e.code==="PAGING_LOOP");});
-test("CS approved answer is sent once via persistent ledger",async()=>{const s=baseState();s.inquiries=[{id:"CQ-12",source:"coupang",inquiryId:"12",approvedAnswer:"현재 송장을 확인하고 안내드리겠습니다.",status:"답변전송대기"}];const h=await setup(s);try{h.wing.listOrders=async()=>[];h.wing.listInquiries=async()=>[{inquiryId:12,content:"문의",commentDtoList:[]}];await h.tick();assert.equal(h.replies,1);await h.tick();assert.equal(h.replies,1);}finally{await h.close();}});
+test("CS approved answer is sent once via persistent ledger",async()=>{const s=baseState();const q={id:"CQ-12",source:"coupang",inquiryId:"12",content:"문의",providerOrders:[],providerItem:""};s.inquiries=[confirmReply(q,q,"현재 송장을 확인하고 안내드리겠습니다.")];const h=await setup(s);try{h.wing.listOrders=async()=>[];h.wing.listInquiries=async()=>[{inquiryId:12,content:"문의",commentDtoList:[]}];await h.tick();assert.equal(h.replies,1);await h.tick();assert.equal(h.replies,1);}finally{await h.close();}});
 test("simple refund approval is restricted to confirmed warehouse receipt",async()=>{const s=baseState();s.settings.serverSimpleRefund=true;const h=await setup(s);try{h.wing.listOrders=async({status})=>status==="INSTRUCT"?[{...makeBox(),status:"INSTRUCT"}]:[];const r={receiptId:"99",orderId,receiptType:"RETURN",receiptStatus:"VENDOR_WAREHOUSE_CONFIRM",cancelCountSum:1,returnItems:[{vendorItemId:itemId}],cancelReasonCategory2:"단순변심",createdAt:now().toISOString()};h.wing.listReturns=async()=>[r];h.wing.getReturn=async()=>r;await h.tick();assert.equal(h.refunds,1);assert.equal(h.sends,0);await h.tick();assert.equal(h.refunds,1);}finally{await h.close();}});
 for(const reason of ["품질문제","오배송","파손","사기의심"])test(`manual CS never auto-refunds: ${reason}`,async()=>{const s=baseState();s.settings.serverSimpleRefund=true;const h=await setup(s);try{const r={receiptId:"99",orderId,receiptStatus:"VENDOR_WAREHOUSE_CONFIRM",cancelCountSum:1,returnItems:[{vendorItemId:itemId}],cancelReasonCategory2:reason};h.wing.listReturns=async()=>[r];await h.tick();assert.equal(h.refunds,0);assert.equal(h.sends,0);}finally{await h.close();}});
 
@@ -104,3 +104,322 @@ test('old rounded shipment ID with existing purchase cannot create an automatic 
 test('duplicate item IDs within a shipment are rejected before data loss',()=>{const box=makeBox();box.orderItems.push({...box.orderItems[0]});assert.throws(()=>normalizeBox(box),e=>e.code==='DUPLICATE_ITEM');});
 
 test('corrupted historic budget totals block new spending instead of bypassing limits',()=>{const state=baseState();const order=normalizeBox(makeBox())[0];order.supplier='A농장';order.purchaseStatus='발주대기';state.orders=[order];state.purchaseBatches=[{id:'bad',serverCreated:true,costDate:'2026-11-14',status:'발주완료',purchaseCost:'invalid'}];assert.ok(purchaseIssues(order,state,now()).includes('일일 발주 원가 한도 확인 필요'));});
+
+
+test("server holds a below-floor order before changing Wing or sending to a supplier", async () => {
+ const state = baseState();
+ state.settings.serverOrderRiskReserve = 1000;
+ state.settings.serverMinContribution = 7000;
+ const h = await setup(state);
+ try {
+  await h.tick();
+  assert.equal(h.acks, 0);
+  assert.equal(h.sends, 0);
+  const summary = (await h.store.load()).state.settings.serverAutomationSummary;
+  assert.equal(summary.blockedCount, 1);
+  assert.deepEqual(summary.blocked[0].issues, ["자동발주 최소 이익 미달"]);
+ } finally { await h.close(); }
+});
+
+test("100 simulated orders plan once after duplicate collection and hold unsafe orders", () => {
+ const boxes=Array.from({length:100},(_,i)=>({...makeBox(),shipmentBoxId:String(BigInt(boxId)+BigInt(i)),orderId:String(BigInt(orderId)+BigInt(i))}));
+ const state=mergeBoxes(baseState(),[...boxes,...boxes]);
+ assert.equal(state.orders.length,100);
+ assert.equal(planJobs(state,now()).jobs.length,25);
+ state.settings.serverDailyCostLimit=1200000;
+ assert.equal(new Set(planJobs(state,now()).jobs.map(job=>job.id)).size,100);
+ state.orders[0].cancelHold=true;
+ state.products[0].stockout=true;
+ const blocked=planJobs(state,now());
+ assert.equal(blocked.jobs.length,0);
+ assert.equal(blocked.blocked.length,100);
+ assert.ok(blocked.blocked[0].issues.includes("보류·취소·CS 확인 필요"));
+});
+
+test("automation planner stops both orders when a stored tracking number is duplicated", () => {
+ const second={...makeBox(),shipmentBoxId:String(BigInt(boxId)+1n),orderId:String(BigInt(orderId)+1n)};
+ const state=mergeBoxes(baseState(),[makeBox(),second]);
+ for(const order of state.orders) {
+  order.purchaseStatus="발주완료";
+  state.invoices.push({id:order.id,supplier:order.supplier,status:"등록대기",carrier:"CJ대한통운",invoice:"123456789012"});
+ }
+ const plan=planJobs(state,now());
+ assert.equal(plan.jobs.length,0);
+ assert.equal(plan.blocked.filter(row=>row.issues.includes("다른 주문과 운송장 번호 중복")).length,2);
+});
+
+test("farm quote with a changed total is retained and blocks automatic invoice upload",async()=>{
+ const h=await setup();
+ try{
+  await h.tick();
+  let state=(await h.store.load()).state;
+  const batch=state.purchaseBatches[0];
+  const handler=createAutomationHandler({env,store:h.store,wing:h.wing,sender:h.sender});
+  const req={method:"POST",query:{action:"supplier-confirm"},headers:{"x-sellerflow-supplier-key":"fixture-supplier-key"},
+   body:{supplierName:"A농장",batchId:batch.id,availability:"available",totalCost:15000,shipDate:"2026-11-15"}};
+  const res={status(n){this.code=n;return this;},json(v){this.value=v;return this;}};
+  await handler(req,res);assert.equal(res.code,202);
+  await handler(req,res);assert.equal(res.code,202);
+  await h.tick();
+  const loaded=await h.store.load();state=loaded.state;
+  assert.equal(state.purchaseBatches[0].deliveries["A농장"].supplyConfirmation.needsReview,true);
+  assert.equal(state.purchaseBatches[0].purchaseCost,12000);
+  Object.assign(state.invoices[0],{carrier:"CJ대한통운",invoice:"123456789012",status:"등록대기"});
+  await h.store.save(state,loaded.revision);
+  const preview=await h.tick({dryRun:true});
+  assert.ok(preview.blocked.some(row=>row.issues.includes("농장 확정 회신 검토 필요")));
+  assert.equal(h.registers,0);
+  assert.equal((await h.store.jobs()).filter(job=>job.kind==="receipt").length,1);
+ }finally{await h.close();}
+});
+
+test("product margin policy applies packaging, advertising and loss allowances during planning",()=>{
+ const state=mergeBoxes(baseState(),[makeBox()]);
+ state.settings.productMarginPolicy={"product-1":{packaging:1000,advertising:2000,expectedLoss:1000,minimum:4000}};
+ const plan=planJobs(state,now());
+ assert.equal(plan.jobs.length,0);
+ assert.ok(plan.blocked[0].issues.includes("자동발주 최소 이익 미달"));
+});
+
+test("scheduler checks registered shipments when monitoring is enabled", async () => {
+ const initial=mergeBoxes(baseState(),[makeBox()]);
+ const order=initial.orders[0];
+ order.purchaseStatus="발주완료";
+ initial.invoices=[{id:order.id,status:"등록완료",carrier:"CJ대한통운",invoice:"123456789012"}];
+ initial.settings.serverShipmentMonitoring=true;
+ const h=await setup(initial);
+ try{
+  h.wing.listOrders=async()=>[];
+  h.wing.getBox=async()=>({...makeBox(),status:"FINAL_DELIVERY"});
+  await h.tick();
+  const saved=(await h.store.load()).state.orders[0];
+  assert.equal(saved.shippingStatus,"FINAL_DELIVERY");
+  assert.equal(saved.shippingCheckFailed,false);
+  assert.equal(h.registers,0);
+ }finally{await h.close();}
+});
+
+test("high-risk text added after collection prevents a preapproved delivery reply", async () => {
+ const state=baseState();
+ state.settings.autoShippingLookupReply=true;
+ const h=await setup(state);
+ let calls=0;
+ try{
+  h.wing.listInquiries=async()=>[{inquiryId:"123",content:++calls===1?"배송 조회는 어디서 하나요?":"배송 조회는 어디서 하나요? 환불해주세요",commentDtoList:[]}];
+  await h.tick();
+  assert.equal(h.replies,0);
+  assert.equal((await h.store.jobs()).find(job=>job.kind==="reply").result.code,"REPLY_CONTENT_CHANGED");
+ }finally{await h.close();}
+});
+
+test("scheduled inquiry collection persists a classified draft without approving it", async () => {
+ const h=await setup();
+ try{
+  h.wing.listInquiries=async()=>[{inquiryId:"2468",content:"받은 상품이 파손되었어요",commentDtoList:[]}];
+  await h.tick({syncOnly:true});
+  const inquiry=(await h.store.load()).state.inquiries[0];
+  assert.equal(inquiry.category,"품질·오배송");
+  assert.match(inquiry.draft,/확인한 뒤/);
+  assert.equal(inquiry.approvedAnswer,undefined);
+  assert.equal(h.replies,0);
+ }finally{await h.close();}
+});
+
+test("worker observation survives manual sync without refreshing its timestamp",async()=>{
+ const h=await setup();
+ try{
+  await h.tick({scheduled:true});
+  const first=(await h.store.load()).state.settings;
+  assert.ok(first.serverAutomationSummary.lastWorkerAt);
+  assert.equal(first.pilotHistory.length,1);
+  await h.tick({syncOnly:true,now:()=>new Date(Date.parse(first.serverAutomationSummary.lastWorkerAt)+60000)});
+  const next=(await h.store.load()).state.settings;
+  assert.equal(next.serverAutomationSummary.lastWorkerAt,first.serverAutomationSummary.lastWorkerAt);
+  assert.notEqual(next.serverLastCompleteSyncAt,first.serverLastCompleteSyncAt);
+ }finally{await h.close();}
+});
+
+for(const fault of ["sender","beforeCommit","afterCommit"])test("R3 purchase interruption "+fault,async()=>{
+ const h=await setup();
+ try{
+  const rpc=h.store.rpc.bind(h.store);
+  let injected=false;
+  const interrupted=()=>{injected=true;throw Object.assign(new Error("fixture disconnect"),{code:"ECONNRESET"});};
+  h.store.rpc=async(action,args)=>{
+   if(action==="finish" && args.job.status==="succeeded" && !injected){
+    if(fault==="beforeCommit")interrupted();
+    if(fault==="afterCommit"){await rpc(action,args);interrupted();}
+   }
+   return rpc(action,args);
+  };
+  const tick=()=>h.tick({sendSupplier:async(...args)=>{
+    const receipt=await h.sender(...args);
+    if(fault==="sender")interrupted();
+    return receipt;
+  }});
+  if(fault==="afterCommit")await assert.rejects(tick(),{code:"PERSISTENCE_UNKNOWN"});
+  else await tick();
+  assert.equal(injected,true);
+  await h.tick();await h.tick();
+  const jobs=await h.store.jobs();
+  const state=(await h.store.load()).state;
+  const committed=fault==="afterCommit";
+  assert.equal(h.sends,1);
+  assert.equal(jobs.length,1);
+  assert.equal(jobs[0].status,committed?"succeeded":"needs_review");
+  assert.equal(state.purchaseBatches.length,committed?1:0);
+  const reserved=Object.values(state.settings.serverCostReservations);
+  assert.deepEqual(reserved.map(r=>r.cost),committed?[]:[12000]);
+  assert.equal(state.orders[0].purchaseStatus,committed?"발주완료":"발주대기");
+ }finally{await h.close();}
+});
+
+test("supplier freight interval is shared by plan, reservation and committed purchase",async()=>{
+ const state=baseState();
+ state.settings.productMarginPolicy={"product-1":{shippingEvery:2}};
+ const box=makeBox();box.orderItems[0].shippingCount=3;
+ const planned=mergeBoxes(state,[box]);
+ planned.settings.serverDailyCostLimit=32999;
+ assert.ok(planJobs(planned,now()).blocked[0].issues.includes("일일 발주 원가 한도 확인 필요"));
+ state.settings.serverDailyCostLimit=33000;
+ const h=await setup(state);
+ try{
+   h.box.orderItems[0].shippingCount=3;
+   let held;
+   await h.tick({sendSupplier:async(...args)=>{
+     held=Object.values((await h.store.load()).state.settings.serverCostReservations)[0].cost;
+     return h.sender(...args);
+   }});
+   assert.equal(held,33000);
+   assert.equal((await h.store.load()).state.purchaseBatches[0].purchaseCost,33000);
+ }finally{await h.close();}
+});
+
+test("cold shipment without evidence prevents purchase job creation",()=>{
+ const state=mergeBoxes(baseState(),[makeBox()]);
+ assert.equal(planJobs(state,now()).jobs.length,1);
+ state.settings.catalogFacts={"product-1":{shipping:"냉장 택배"}};
+ const plan=planJobs(state,now());
+ assert.equal(plan.jobs.length,0);
+ assert.ok(plan.blocked[0].issues.includes("오늘 확인된 농장 재고 필요"));
+});
+
+test("purchase cutoff reached during final lease renewal prevents supplier send",async()=>{
+ const {executeJob}=await import("../server/engine.js");
+ const box={...makeBox(),status:"INSTRUCT"};
+ const state=mergeBoxes(baseState(),[box]);
+ state.settings.supplyObservations={"product-1":[{supplierId:1,date:"2026-11-14",cost:9000,shipping:3000,stock:4,confirmedAt:"18:00",validUntil:"20:00",cutoff:"19:01"}]};
+ const job=planJobs(state,now()).jobs.find(j=>j.kind==="purchase");
+ assert.ok(job);
+ let t=now(),sent=0;
+ await assert.rejects(executeJob(job,state,{now:()=>t,wing:{getBox:async()=>box},beforeEffect:async()=>{t=new Date(+t+60000)},sendSupplier:async()=>{sent++}}),e=>e.code==="STALE_TERMS");
+ assert.equal(sent,0);
+});
+
+test("market sync preserves foreign approvals and does not reuse their return IDs",async()=>{
+ const s=baseState();
+ s.inquiries=[{source:"naver",id:"n-12",inquiryId:"12",approvedAnswer:"다른 채널 승인"}];
+ s.returnCases=[{source:"naver",id:"n-7",receiptId:"7",evidence:"타 채널 증빙"}];
+ const h=await setup(s);
+ try{
+  h.wing.listOrders=async()=>[];
+  h.wing.listInquiries=async()=>[{inquiryId:12,content:"가상 문의"}];
+  h.wing.listReturns=async()=>[{receiptId:7,orderId,receiptType:"RETURN",cancelCountSum:1}];
+  await h.tick();
+  const after=(await h.store.load()).state;
+  assert.deepEqual(after.inquiries[0],s.inquiries[0]);
+  assert.deepEqual(after.returnCases[0],s.returnCases[0]);
+  assert.equal(after.inquiries[1].id,"CQ-12");assert.equal(after.returnCases[1].id,"CR-7");
+  assert.equal(after.returnCases[1].evidence,undefined);assert.equal(h.replies,0);
+ }finally{await h.close();}
+});
+test("order sync rejects internal ID collision instead of overwriting another market",()=>{
+ const s=baseState();s.orders=[{...normalizeBox(makeBox())[0],source:"temu"}];
+ assert.throws(()=>mergeBoxes(s,[makeBox()]),{code:"CHANNEL_CONFLICT"});
+});
+
+for (const [label,change] of [
+ ["cancel",b=>b.orderItems[0].holdCountForCancel=1],
+ ["quantity",b=>b.orderItems[0].shippingCount=2],
+ ["amount",b=>b.orderItems[0].salesPrice.units++],
+ ["destination",b=>b.receiver.addr2="다른 주소"],
+ ["invoice",b=>b.invoiceNumber="123456789012"],
+ ["order",b=>b.orderId="444"],
+ ["composition",b=>b.orderItems.push({...b.orderItems[0],vendorItemId:"555"})]
+]) test("conflicting shipment rejected in either order: "+label,()=>{
+ const a=makeBox(),b=makeBox();
+ change(b);
+ for(const boxes of [[a,b],[b,a]]) assert.throws(()=>mergeBoxes(baseState(),boxes),{code:"SHIPMENT_CONFLICT"});
+});
+test("shipment replay ignores option ordering and normalized quantity type",()=>{
+ const a=makeBox();
+ a.orderItems.push({...a.orderItems[0],vendorItemId:"555"});
+ const b=structuredClone(a);
+ b.orderItems.reverse();
+ b.orderItems[0].shippingCount="1";
+ assert.equal(mergeBoxes(baseState(),[a,b]).orders.length,2);
+});
+test("status race aborts before checkpoint and clean retry dispatches once",async()=>{
+ const h=await setup();
+ try {
+  const before=await h.store.load(),read=h.wing.listOrders;
+  h.wing.listOrders=async({status})=>[{...makeBox(),status}];
+  await assert.rejects(h.tick(),{code:"SHIPMENT_CONFLICT"});
+  assert.deepEqual(await h.store.load(),before);
+  assert.deepEqual(await h.store.jobs(),[]);
+  assert.equal(h.acks,0);
+  assert.equal(h.sends,0);
+  h.wing.listOrders=read;
+  await h.tick();
+  await h.tick();
+  assert.equal(h.acks,1);
+  assert.equal(h.sends,1);
+ } finally {await h.close();}
+});
+
+test("changed inquiry invalidates human approval even for an automatic shipping question",async()=>{
+ const s=baseState();
+ s.settings.autoShippingLookupReply=true;
+ const q={id:"CQ-12",source:"coupang",inquiryId:"12",content:"신선도 문의",providerOrders:[],providerItem:""};
+ s.inquiries=[confirmReply(q,q,"기존 답변")];
+ const h=await setup(s);
+ try{
+  h.wing.listOrders=async()=>[];
+  h.wing.listInquiries=async()=>[{inquiryId:12,content:"배송 조회는 어디서 하나요?",commentDtoList:[]}];
+  await h.tick();await h.tick();
+  const saved=(await h.store.load()).state.inquiries[0];
+  assert.equal(saved.status,"답변 재승인 필요");
+  assert.equal(saved.approvedAnswer,undefined);
+  assert.equal(h.replies,0);
+  assert.deepEqual(await h.store.jobs(),[]);
+  assert.equal(confirmReply(saved,q,"오래된 화면"),saved);
+  assert.equal(confirmReply(saved,saved,"새 답변").replyReview,false);
+ }finally{await h.close();}
+});
+
+test("R37 수동 주문 동기화와 재고 조회 분리 및 장애 복구",async()=>{
+  const initial=baseState();
+  initial.products[0].stock=18;
+  const h=await setup(initial);
+  try{
+    let calls=0;
+    h.wing.readInventory=async id=>{
+      calls++;
+      if(id!==itemId||calls===2)throw Error('fixture unavailable');
+      return {amountInStock:0,onSale:true};
+    };
+    await h.tick({syncOnly:true});
+    assert.equal(calls,0);
+    for(const status of ['잔여 없음','조회 실패','잔여 없음']){
+      await h.tick({syncOnly:true,env:{...env,SELLERFLOW_INVENTORY_READ:'true',SELLERFLOW_LIVE_AUTOMATION:'false'}});
+      const state=(await h.store.load()).state;
+      assert.equal(state.orders.length,1);
+      assert.equal(state.products[0].stock,18);
+      const rows=state.settings.coupangInventory.rows;
+      assert.equal(rows.length,1);
+      assert.equal(rows[0].status,status);
+      if(status==='조회 실패')assert.equal(rows[0].amountInStock,undefined);
+    }
+    assert.equal(h.sends+h.registers+h.acks,0);
+  }finally{await h.close()}
+});

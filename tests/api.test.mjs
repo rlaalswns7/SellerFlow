@@ -10,7 +10,7 @@ import {fetchCoupangOrders,getCoupangHealth} from '../src/coupang-client.js';
 const originalFetch=globalThis.fetch;
 const oldEnv={...process.env};
 after(()=>{globalThis.fetch=originalFetch;process.env=oldEnv;});
-Object.assign(process.env,{SELLERFLOW_RUNTIME_ENABLED:'false',SELLERFLOW_ADMIN_PASSWORD:'fixture-only-password',SELLERFLOW_SESSION_SECRET:'fixture-only-secret',SELLERFLOW_PURCHASE_WEBHOOK_URL:'https://example.invalid/receiver',SUPABASE_URL:'https://example.invalid',SUPABASE_SECRET_KEY:'fixture-only-key',COUPANG_VENDOR_ID:'fixture',COUPANG_ACCESS_KEY:'fixture',COUPANG_SECRET_KEY:'fixture'});
+Object.assign(process.env,{SELLERFLOW_LEGACY_DISPATCH:'true',SELLERFLOW_RUNTIME_ENABLED:'false',SELLERFLOW_ADMIN_PASSWORD:'fixture-only-password',SELLERFLOW_SESSION_SECRET:'fixture-only-secret',SELLERFLOW_PURCHASE_WEBHOOK_URL:'https://example.invalid/receiver',SUPABASE_URL:'https://example.invalid',SUPABASE_SECRET_KEY:'fixture-only-key',COUPANG_VENDOR_ID:'fixture',COUPANG_ACCESS_KEY:'fixture',COUPANG_SECRET_KEY:'fixture'});
 const backup={version:7,orders:[{id:'C1'}],products:[{id:1}],suppliers:[{id:1}]};
 function req(body,method='POST'){return{method,body,headers:{host:'example.invalid',origin:'https://example.invalid',cookie:`sellerflow_admin=${createSessionValue()}`}};}
 function res(){return{statusCode:0,body:null,status(s){this.statusCode=s;return this;},json(b){this.body=b;return this;}};}
@@ -33,3 +33,10 @@ test('client health rejects HTML rather than reporting configured',async()=>{glo
 for(const data of ['bad json',{}, {data:[],nextToken:'more'}])test(`order server does not treat malformed/partial result as complete ${JSON.stringify(data)}`,async()=>{globalThis.fetch=async()=>upstream(data);const r=res();await ordersApi({...req(null,'GET'),query:{}},r);assert.equal(r.statusCode,502);});
 function syncHarness(){class Storage {constructor(){this.values=new Map();}getItem(k){return this.values.get(k)??null;}setItem(k,v){this.values.set(k,String(v));}removeItem(k){this.values.delete(k);}}const localStorage=new Storage();localStorage.setItem('sellerflow_v2_orders',JSON.stringify(backup.orders));localStorage.setItem('sellerflow_v2_products',JSON.stringify(backup.products));localStorage.setItem('sellerflow_v2_suppliers',JSON.stringify(backup.suppliers));let puts=0,release;const timers=[];const ctx={Storage,localStorage,console,document:{visibilityState:'visible'},window:{prompt:()=>null,confirm:()=>true,location:{reload(){}}},setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout:()=>{},setInterval:()=>0,fetch:async(_,opts)=>{if(opts.method==='PUT'){puts++;return new Promise(r=>release=()=>r(upstream({ok:true})));}return upstream({ok:true,exists:false});}};vm.createContext(ctx);vm.runInContext(fs.readFileSync(new URL('../server-sync.js',import.meta.url),'utf8'),ctx);return{ctx,localStorage,get puts(){return puts;},release:()=>release()};}
 test('server backup prevents overlapping saves and skips unchanged snapshots',async()=>{const h=syncHarness();const one=h.ctx.window.SellerFlowServerSync.saveNow();await h.ctx.window.SellerFlowServerSync.saveNow();assert.equal(h.puts,1);h.release();await one;await h.ctx.window.SellerFlowServerSync.saveNow();assert.equal(h.puts,1);});
+
+test("legacy dispatch defaults to disabled even with a configured webhook",async()=>{
+ delete process.env.SELLERFLOW_LEGACY_DISPATCH;
+ let calls=0;
+ try{globalThis.fetch=async()=>calls++;const r=res();await dispatch(req(payload),r);assert.equal(r.body.code,"LEGACY_DISABLED");assert.equal(calls,0);}
+ finally{process.env.SELLERFLOW_LEGACY_DISPATCH="true";}
+});

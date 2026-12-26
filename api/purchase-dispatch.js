@@ -1,3 +1,4 @@
+import {blockHosted} from "../server/release-lock.js";
 import crypto from "node:crypto";
 import { requireAuth, sameOrigin } from "./_auth.js";
 
@@ -9,11 +10,13 @@ function cleanText(value, max = 200) {
 }
 
 export default async function handler(req, res) {
+  if(blockHosted(req,res,'purchase-dispatch'))return;
   if (req.method !== "POST") return res.status(405).json({ ok: false, code: "METHOD_NOT_ALLOWED", message: "POST만 지원합니다." });
   if (!sameOrigin(req)) return res.status(403).json({ ok: false, code: "BAD_ORIGIN", message: "허용되지 않은 요청 출처입니다." });
   if (!requireAuth(req, res)) return;
   if (process.env.SELLERFLOW_RUNTIME_ENABLED === "true") return res.status(409).json({ ok: false, code: "USE_RUNTIME", message: "서버 자동화 모드에서는 최신 화면과 런타임 API를 사용하세요." });
 
+  if(process.env.SELLERFLOW_LEGACY_DISPATCH!=="true")return res.status(409).json({ok:false,code:"LEGACY_DISABLED",message:"기존 발주 전송 경로가 꺼져 있습니다."});
   const { batchId, supplierName, recipientId, channel, fileName, fileBase64, message, orderCount } = req.body || {};
   if (![batchId, supplierName, recipientId, fileName, fileBase64].every(x => typeof x === "string" && x.trim()) || !Number.isSafeInteger(orderCount) || orderCount < 1 || orderCount > 10000) {
     return res.status(400).json({ ok: false, code: "INVALID_PAYLOAD", message: "필수 전송 정보가 없습니다." });

@@ -1,0 +1,12 @@
+<!doctype html><html lang=ko><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"><style>__STYLE__</style><body><div id=root></div><script>
+for(const key of ['localStorage','sessionStorage']){
+ const m=new Map();Object.defineProperty(window,key,{value:{getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,String(v)),clear:()=>m.clear(),removeItem:k=>m.delete(k),key:i=>[...m.keys()][i]??null,get length(){return m.size}}})
+}
+window.fetch=async()=>new Response(JSON.stringify({ok:false,error:'가상 체험에서는 연결을 사용할 수 없어요.'}),{status:503});
+window.open=()=>null;
+Object.defineProperty(navigator,'clipboard',{value:undefined});
+function block(e){e.preventDefault();e.stopImmediatePropagation();parent.postMessage('demo-block','*')}
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(e.target.closest('a,input[type=file],input[type=password]')||b&&/로그인|실연결|실행 승인|전송하기|다운로드|파일 선택|불러오기|복사|업로드|내보내기/.test(b.innerText))block(e)},true);
+document.addEventListener('drop',block,true);
+document.addEventListener('dragover',e=>e.preventDefault(),true);
+</script><script type=module>__JS__</script></body></html>

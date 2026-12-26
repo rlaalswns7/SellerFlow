@@ -1,9 +1,42 @@
 <!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SellerFlow 도매처 전용</title><style>
-body{font-family:system-ui,sans-serif;margin:0;background:#10131b;color:#edf0fa}main{max-width:850px;margin:40px auto;padding:24px}section{background:#1c2230;padding:22px;border-radius:16px;margin:18px 0}label{display:block;margin:12px 0}input,button{font:inherit;border-radius:9px;padding:12px;border:1px solid #454e62;background:#141923;color:inherit;max-width:100%;box-sizing:border-box}input:not([type=file]){display:block;width:100%;margin-top:6px}button{cursor:pointer;background:#6550e5;margin:5px}button:disabled{opacity:.5}small{color:#b2bbce}#message{white-space:pre-wrap;line-height:1.6}.item{border-top:1px solid #454e62;padding:16px 0}.item b{display:block;overflow-wrap:anywhere}h1{font-size:26px}#work[hidden]{display:none}
-</style></head><body><main><h1>도매처 발주·송장 회신</h1><p>본인 도매처의 발주서만 확인할 수 있습니다.</p><section id="login"><label>도매처 이름<input id="supplier" autocomplete="organization"></label><label>전용 접속 키<input id="key" type="password" autocomplete="off"></label><button id="connect">접속</button><small>판매자가 전달한 전용 키를 입력하세요. 키는 이 화면의 메모리에만 보관합니다.</small></section><section id="work" hidden><button id="refresh">새로고침</button><button id="logout">접속 종료</button><h2>발주서</h2><div id="batches"></div><h2>송장 파일 회신</h2><p>주문번호·택배사·운송장번호 열이 있는 XLSX/XLS/CSV 파일을 선택하세요. 주문번호는 받은 발주서의 값을 그대로 사용하세요.</p><input id="files" type="file" multiple accept=".xlsx,.xls,.csv"><button id="upload">선택 파일 회신</button><p><small>접수 후 서버 검증·쿠팡 등록 결과가 반영될 때까지 시간이 걸립니다. 파일 회신만으로 쿠팡 등록이 완료되는 것은 아닙니다.</small></p><div id="uploads"></div></section><p id="message" role="status" aria-live="polite"></p></main><script type="module">
+body{font-family:system-ui,sans-serif;margin:0;background:radial-gradient(ellipse at 76% 0%,#173457,transparent 55%),#0a101d;color:#edf5ff}main{max-width:850px;margin:40px auto;padding:24px}section{background:#101b2d;border:1px solid #263b58;border-top:2px solid #83bcff;padding:22px;border-radius:9px;margin:18px 0}label{display:block;margin:12px 0}input,button{font:inherit;border-radius:5px;padding:12px;border:1px solid #355175;background:#0e1727;color:inherit;max-width:100%;box-sizing:border-box}input:not([type=file]){display:block;width:100%;margin-top:6px}button{cursor:pointer;background:#8cc8ff;color:#08182d;min-height:44px;margin:5px;touch-action:manipulation}button:disabled{opacity:.5}small{color:#a1b4ce}button:active:not(:disabled){transform:translateY(2px)}@media(prefers-reduced-motion:reduce){button:active:not(:disabled){transform:none}}#message{white-space:pre-wrap;line-height:1.6}.item{border-top:1px solid #454e62;padding:16px 0}.item b{display:block;overflow-wrap:anywhere}h1{font-size:26px}#work[hidden]{display:none}
+
+:root{color-scheme:light;--page:#f4f6fa;--surface:#fff;--ink:#172436;--muted:#53657e;--edge:#d9e1ed;--accent:#245ac5;--on-accent:#fff}
+:root[data-appearance="dark"]{color-scheme:dark;--page:#10131a;--surface:#171d28;--ink:#eef3fb;--muted:#aebcd1;--edge:#354257;--accent:#a8bffc;--on-accent:#111c38}
+body{background:var(--page);color:var(--ink)}
+section,fieldset{border:1px solid var(--edge);background:var(--surface);border-radius:12px}
+input,small{color:var(--ink)}
+input{background:var(--page);border-color:var(--edge)}
+small{color:var(--muted)}
+button{background:var(--accent);color:var(--on-accent);border-color:transparent;border-radius:8px}
+.item{border-color:var(--edge)}
+.portalAppearance{display:flex;justify-content:flex-end;gap:4px}
+.portalAppearance button{margin:0;background:var(--surface);color:var(--muted);border-color:var(--edge)}
+.portalAppearance button[aria-pressed="true"]{background:var(--accent);color:var(--on-accent)}
+</style></head><body><main><div class="portalAppearance" role="group" aria-label="화면 모드"><button type="button" data-mode="light">일반</button><button type="button" data-mode="dark">다크</button></div><h1>도매처 발주·송장 회신</h1><p>본인 도매처의 발주서만 확인할 수 있습니다.</p><section id="login"><label>도매처 이름<input id="supplier" autocomplete="organization"></label><label>전용 접속 키<input id="key" type="password" autocomplete="off"></label><button id="connect">접속</button><small>판매자가 전달한 전용 키를 입력하세요. 키는 이 화면의 메모리에만 보관합니다.</small></section><section id="work" hidden><button id="refresh">새로고침</button><button id="logout">접속 종료</button><h2>발주서</h2><div id="batches"></div><h2>송장 회신</h2><form id="singleInvoice"><fieldset><legend>한 건 직접 입력</legend><label>SellerFlow 주문번호<input id="singleOrder" required maxlength="120"></label><label>택배사<input id="singleCarrier" required maxlength="50"></label><label>운송장 번호<input id="singleTracking" required maxlength="40"></label><button type="submit">송장 한 건 회신</button></fieldset></form><h3>엑셀로 여러 건 회신</h3><p>주문번호·택배사·운송장번호 열이 있는 XLSX/XLS/CSV 파일을 선택하세요. 주문번호는 받은 발주서의 값을 그대로 사용하세요.</p><input id="files" type="file" multiple accept=".xlsx,.xls,.csv"><button id="upload">선택 파일 회신</button><p><small>접수 후 서버 검증·쿠팡 등록 결과가 반영될 때까지 시간이 걸립니다. 파일 회신만으로 쿠팡 등록이 완료되는 것은 아닙니다.</small></p><div id="uploads"></div></section><p id="message" role="status" aria-live="polite"></p></main><script type="module">
+const appearanceButtons=document.querySelectorAll(".portalAppearance [data-mode]");
+const preferredAppearance=window.matchMedia("(prefers-color-scheme: dark)");
+let chosenAppearance;
+try { chosenAppearance=localStorage.getItem("sellerflow-supplier-appearance"); } catch {}
+function applyAppearance(){
+ const mode=chosenAppearance==="light"||chosenAppearance==="dark"?chosenAppearance:preferredAppearance.matches?"dark":"light";
+ document.documentElement.dataset.appearance=mode;
+ appearanceButtons.forEach(button=>button.setAttribute("aria-pressed",String(button.dataset.mode===mode)));
+}
+for(const button of appearanceButtons)button.onclick=()=>{
+ chosenAppearance=button.dataset.mode;
+ try { localStorage.setItem("sellerflow-supplier-appearance",chosenAppearance); } catch {}
+ applyAppearance();
+};
+preferredAppearance.addEventListener("change",applyAppearance);
+applyAppearance();
+
 let supplierName="",accessKey="",busy=false;
 const $=id=>document.getElementById(id),message=text=>$("message").textContent=text;
+const linkParams=new URLSearchParams(location.hash.slice(1));
+$("supplier").value=(linkParams.get("supplier") ?? "").slice(0,120);
+const requestedBatch=(linkParams.get("batch") ?? "").slice(0,120);
 async function api(action,extra={}){
  const response=await fetch("/api/automation?action="+action,{method:"POST",headers:{"Content-Type":"application/json","X-SellerFlow-Supplier-Key":accessKey},body:JSON.stringify({supplierName,...extra}),signal:AbortSignal.timeout(30000)});
  const data=await response.json();if(!response.ok||!data.ok)throw Error(data.message||`접속·서버 상태를 확인하세요 (${response.status})`);return data;
@@ -12,17 +45,68 @@ async function task(fn){if(busy)return;busy=true;for(const b of document.querySe
 async function refresh(){
  const data=await api("supplier-list");$("batches").replaceChildren();
  if(!data.batches.length)$("batches").textContent="확인할 발주서가 없습니다.";
- for(const batch of data.batches){
+ const selected=requestedBatch && data.batches.find(batch=>batch.id===requestedBatch);
+ if(requestedBatch && !selected && data.batches.length){
+  const hint=document.createElement("p");hint.textContent="링크의 발주서를 목록에서 찾지 못했어요."; $("batches").append(hint);
+ }
+ const batches=selected ? [selected,...data.batches.filter(batch=>batch!==selected)] : data.batches;
+ for(const batch of batches){
   const row=document.createElement("div");row.className="item";
   const title=document.createElement("b");title.textContent=batch.id+" · "+batch.orderCount+"건 · "+batch.status;row.append(title);
+  if(batch.product){
+   const info=document.createElement("p");
+   info.textContent=[batch.product,batch.option,
+    Number.isSafeInteger(batch.quantity)?batch.quantity+"개":"",
+    Number.isSafeInteger(batch.purchaseCost)?batch.purchaseCost.toLocaleString("ko-KR")+"원":""].filter(Boolean).join(" · ");
+   row.append(info);
+  }
   const download=document.createElement("button");download.textContent="발주서 다운로드";download.onclick=()=>task(async()=>{const file=await api("supplier-file",{batchId:batch.id});const bytes=Uint8Array.from(atob(file.fileBase64),x=>x.charCodeAt(0));const url=URL.createObjectURL(new Blob([bytes],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));const a=document.createElement("a");a.href=url;a.download=file.fileName;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);message("발주서를 내려받았습니다. 실제 확인한 뒤 발주 수신 확인을 눌러주세요.");});row.append(download);
-  const ack=document.createElement("button");ack.textContent="발주 수신 확인";ack.onclick=()=>task(async()=>{if(!confirm("이 발주서를 확인하고 접수했나요?"))return;await api("supplier-ack",{batchId:batch.id});message("수신 확인을 접수했습니다. 서버 반영 후 상태가 바뀝니다.");});row.append(ack);$("batches").append(row);
+  const ack=document.createElement("button");ack.textContent="발주 수신 확인";ack.onclick=()=>task(async()=>{if(!confirm("이 발주서를 확인하고 접수했나요?"))return;await api("supplier-ack",{batchId:batch.id});message("수신 확인을 접수했습니다. 서버 반영 후 상태가 바뀝니다.");});row.append(ack);
+  if (batch.confirmation) {
+   const result=document.createElement("p");
+   result.textContent=batch.confirmation.needsReview?"확정 회신 · 판매자 검토 대기":"확정 회신 완료";
+   row.append(result);
+  } else {
+   const response=document.createElement("button");
+   response.textContent="공급 가능 여부·단가 회신";
+   response.onclick=()=>task(async()=>{
+    const availability=prompt("공급 상태를 입력하세요: 가능 / 지연 / 불가","가능");
+    if(availability===null)return;
+    const state={"가능":"available","지연":"delayed","불가":"unavailable"}[availability.trim()];
+    if(!state)throw Error("가능, 지연, 불가 중 하나를 입력하세요.");
+    let totalCost,shipDate;
+    if(state!=="unavailable"){
+     const amount=prompt("확정 총 발주원가(공급가와 배송비 합계, 원)","");
+     if(amount===null)return;
+     totalCost=Number(amount);
+     if(!Number.isSafeInteger(totalCost)||totalCost<=0)throw Error("확정 발주원가를 정확히 입력하세요.");
+     shipDate=prompt("출고 예정일 (YYYY-MM-DD)","");
+     if(shipDate===null)return;
+    }
+    await api("supplier-confirm",{batchId:batch.id,availability:state,totalCost,shipDate});
+    await refresh();message("확정 회신을 접수했습니다. 서버 처리 후 회신 상태가 표시돼요.");
+   });row.append(response);
+  }
+  $("batches").append(row);
  }
  $("uploads").replaceChildren();for(const upload of data.uploads||[]){const p=document.createElement("p");p.textContent="송장 회신: "+upload.status+(upload.result?` · 반영 ${upload.result.matched||0}건 · 확인 필요 ${upload.result.failed||0}건`:"");$("uploads").append(p);for(const e of upload.result?.errors||[]){const small=document.createElement("p");small.textContent=e;$("uploads").append(small);}}
 }
 $("connect").onclick=()=>task(async()=>{supplierName=$("supplier").value.trim();accessKey=$("key").value;if(!supplierName||!accessKey)throw Error("도매처 이름과 전용 키를 입력하세요.");await refresh();$("key").value="";$("login").hidden=true;$("work").hidden=false;message("접속했습니다.");});
 $("refresh").onclick=()=>task(refresh);
-$("logout").onclick=()=>{accessKey="";supplierName="";$("batches").replaceChildren();$("uploads").replaceChildren();$("files").value="";$("work").hidden=true;$("login").hidden=false;message("접속을 종료했습니다.");};
+$("logout").onclick=()=>{accessKey="";supplierName="";$("batches").replaceChildren();$("uploads").replaceChildren();$("files").value="";$("singleInvoice").reset();$("work").hidden=true;$("login").hidden=false;message("접속을 종료했습니다.");};
+$("singleInvoice").onsubmit=event=>{
+ event.preventDefault();
+ task(async()=>{
+  const row={id:$("singleOrder").value.trim(),carrier:$("singleCarrier").value.trim(),invoice:$("singleTracking").value.trim()};
+  if(!row.id||!row.carrier||!row.invoice)throw Error("주문번호, 택배사, 송장 번호를 입력하세요.");
+  const bytes=new TextEncoder().encode(JSON.stringify(row));
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");
+  await api("inbox",{eventId:"direct-"+hash,rows:[row]});
+  $("singleInvoice").reset();
+  message("송장을 접수했습니다. 새로고침으로 반영·검증 결과를 확인하세요.");
+  await refresh();
+ });
+};
 $("upload").onclick=()=>task(async()=>{
  const files=Array.from($("files").files);if(!files.length||files.length>20)throw Error("파일을 1~20개 선택하세요.");
  for(const file of files){if(file.size>2*1024*1024)throw Error(file.name+": 2MB 이하 파일로 나누어주세요.");const bytes=new Uint8Array(await file.arrayBuffer());const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(",")[1]);reader.onerror=reject;reader.readAsDataURL(file);});await api("inbox",{eventId:hash,fileName:file.name,fileBase64:data});}

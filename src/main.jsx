@@ -1,11 +1,33 @@
+import FieldStudio from "./Field.jsx";
+import {allowSupplierTransfer} from "./preflight.js";
+import {estimateOrder,settlementTotals} from "./settlement.js";
+import {confirmReply,inquiryKey} from "./commerce-control.js";
+import {approvalCandidates,coreTasks} from "./core-tasks.js";
+import {useAutomationStatus} from "./useAutomationStatus.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import * as XLSX from "xlsx-js-style";
 import JSZip from "jszip";
 import { fetchCoupangOrders, getCoupangHealth } from "./coupang-client.js";
-import { normalizeText, invoiceValueIssues, carrierName, parseInvoiceFile, planInvoiceImport, fulfillmentIssues, csBlockedIds, mergeSyncedOrder, safeFileName, safeSheetName, validateBackup } from "./reliability.js";
+import { localRecoverySettings, normalizeText, invoiceValueIssues, carrierName, parseInvoiceFile, planInvoiceImport, fulfillmentIssues, csBlockedIds, mergeSyncedOrder, safeFileName, safeSheetName, validateBackup } from "./reliability.js";
+import { AutomationAudit, ClaimPatterns, DispatchWatch, GrowthReview, MarketSignals } from "./CommerceObservations.jsx";
+import DepartmentVisuals from "./DepartmentVisuals.jsx";
+import OperationsPet from "./OperationsPet.jsx";
+import AutonomousDiscovery from "./AutonomousDiscovery.jsx";
+import DepartmentPage, {DepartmentTool} from "./DepartmentPage.jsx";
+import {departments,departmentFor} from "./departments.js";
+import {DiscoveryLab,NaverInbox} from "./CommerceOps.jsx";
+import FulfillmentVerification from "./FulfillmentVerification.jsx";
+import DecisionCenter from "./DecisionCenter.jsx";
+import CommerceCenter, {ProductResearchWorkspace,SupplierPortalLinks} from "./CommerceCenter.jsx";
+import SalesChannels from "./SalesChannels.jsx";
+import AutomationMonitor from "./AutomationMonitor.jsx";
 import AutomationPanel from "./AutomationPanel.jsx";
+import Autopilot from "./Autopilot.jsx";
+import { visibleSales, inquiryDraft } from "./commerce.js";
+import { AutomationCheck, CashPanel, DailyOperations, OpportunityPanel, ProductMarginPanel, SupplierReviews } from "./CommerceWorkspaces.jsx";
 import "./style.css";
+import "./theme.css";
 
 const STORAGE_PREFIX = "sellerflow_v2_";
 const DATA_VERSION = 7;
@@ -13,21 +35,7 @@ const nowIso = () => new Date().toISOString();
 const money = (value) => `₩${Number(value || 0).toLocaleString("ko-KR")}`;
 const uid = (prefix = "ID") => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
-const menus = [
-  ["대시보드", "⌂"],
-  ["운영 센터", "☷"],
-  ["주문내역", "▣"],
-  ["도매처 관리", "⌂"],
-  ["상품 연결", "◫"],
-  ["발주 관리", "▤"],
-  ["운송장 관리", "◇"],
-  ["마케팅 주문", "◎"],
-  ["CS 관리", "◌"],
-  ["정산 분석", "▥"],
-  ["성과 분석", "◈"],
-  ["마진 계산기", "₩"],
-  ["설정", "⚙"],
-];
+
 
 const defaultOrders = [
   {
@@ -193,6 +201,7 @@ const defaultReturnCases = [
   },
 ];
 
+const recoveryNotice = "현재 역할은 유지됩니다. 테스트 모드로 돌아가며 자동발주 승인과 한도를 초기화하고 서버 자동화·발주 전송·자동 환불·예약 조사를 끕니다. 복구 후 재검토하세요.";
 const defaultSettings = {
   sellerId: "", vendorId: "", wingStatus: "미연결", apiLastSyncAt: "", apiSuccessRate: 100, apiOutage: false,
   senderName: "", senderPhone: "", senderAddress: "",
@@ -204,23 +213,13 @@ const defaultSettings = {
   dataVersion: DATA_VERSION,
 };
 
-const sales30 = [
-  ["08/25", 5, 161000], ["08/26", 3, 98000], ["08/27", 7, 244000], ["08/28", 6, 202000],
-  ["08/29", 8, 276000], ["08/30", 4, 139000], ["08/31", 5, 174000], ["09/01", 9, 318000],
-  ["09/02", 6, 207000], ["09/03", 7, 248000], ["09/04", 11, 391000], ["09/05", 8, 286000],
-  ["09/06", 6, 215000], ["09/07", 10, 352000], ["09/08", 12, 428000], ["09/09", 9, 321000],
-  ["09/10", 7, 249000], ["09/11", 8, 293000], ["09/12", 13, 471000], ["09/13", 10, 365000],
-  ["09/14", 12, 439000], ["09/15", 9, 337000], ["09/16", 14, 512000], ["09/17", 11, 406000],
-  ["09/18", 15, 548000], ["09/19", 12, 442000], ["09/20", 16, 596000], ["09/21", 14, 527000],
-  ["09/22", 18, 684000], ["09/23", 13, 486000],
-].map(([date, orderCount, revenue]) => ({ date, orderCount, revenue }));
-
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
 function loadStored(key, fallback) {
   const saved = localStorage.getItem(STORAGE_PREFIX + key);
+  if (saved===null && key==="orders" && window.SellerFlowRuntime?.getStatus().missingOrders) return [];
   if (!saved) return clone(fallback);
   try {
     return JSON.parse(saved);
@@ -233,6 +232,8 @@ function usePersistentState(key, fallback) {
   const [state, setState] = useState(() => loadStored(key, fallback));
   useEffect(() => {
     try {
+      // Do not turn missing orders into a saved empty list on mount.
+      if(key==="orders" && window.SellerFlowRuntime?.getStatus().missingOrders && !state.length)return;
       localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify(state));
     } catch (error) {
       console.error("SellerFlow 저장 실패:", key, error);
@@ -359,11 +360,13 @@ function formatCountdown(minutes) {
 
 
 function roleCanAccess(role, name) {
+  name=departmentFor(name)?.access ?? name;
   if (role === "관리자") return true;
+  if (name === "판매 채널") return false;
   if (name === "설정") return true;
   if (role === "발주 담당") return name !== "CS 관리";
   if (role === "CS 담당") return !["발주 관리","운송장 관리","도매처 관리"].includes(name);
-  if (role === "조회 전용") return ["대시보드","운영 센터","주문내역","정산 분석","성과 분석"].includes(name);
+  if (role === "조회 전용") return ["커머스 센터","자동 처리 현황","대시보드","운영 센터","주문내역","정산 분석","성과 분석"].includes(name);
   return true;
 }
 
@@ -490,7 +493,7 @@ function buildOperationsIssues(orders, products, suppliers, invoices, inquiries,
 }
 
 function App() {
-  const [page, setPage] = useState("대시보드");
+  const [page, setPage] = useState("커머스 센터");
   const [orderFilter, setOrderFilter] = useState("all");
   const [invoiceFilter, setInvoiceFilter] = useState("all");
   const [productFilter, setProductFilter] = useState("all");
@@ -535,11 +538,11 @@ function App() {
   const undoLast = () => {
     const snap = undoStack[0];
     if (!snap) return alert("되돌릴 최근 작업이 없습니다.");
-    if (!window.confirm(`${snap.label} 이전 상태로 되돌릴까요?`)) return;
-    const d = validateBackup(snap.data);
+    if (!window.confirm(`${snap.label} 이전 상태로 되돌릴까요?\n${recoveryNotice}`)) return;
+    const d = {...validateBackup(snap.data)};
     d.returnCases = (d.returnCases || []).map(c => ({ ...c, evidenceImages: returnCases.find(x => x.id === c.id)?.evidenceImages || c.evidenceImages || [] }));
     setOrders(d.orders || []); setProducts(d.products || []); setSuppliers(d.suppliers || []); setInvoices(d.invoices || []); setPurchaseBatches(d.purchaseBatches || []); setPurchaseDispatches(d.purchaseDispatches || []);
-    setInquiries(d.inquiries || []); setReturnCases(d.returnCases || []); setCsLogs(d.csLogs || []); setInvoiceLogs(d.invoiceLogs || []); setActivityLogs(d.activityLogs || []); setNotifications(d.notifications || []); setMarketingLogs(d.marketingLogs || []); setSettings({ ...defaultSettings, ...(d.settings || {}) });
+    setInquiries(d.inquiries || []); setReturnCases(d.returnCases || []); setCsLogs(d.csLogs || []); setInvoiceLogs(d.invoiceLogs || []); setActivityLogs(d.activityLogs || []); setNotifications(d.notifications || []); setMarketingLogs(d.marketingLogs || []); setSettings(current=>localRecoverySettings(defaultSettings,d.settings,current));
     setUndoStack(prev => prev.slice(1));
     alert("최근 스냅샷으로 복구했습니다.");
   };
@@ -659,6 +662,7 @@ function App() {
     return () => window.removeEventListener("keydown", handler);
   });
 
+  const [resolvedTheme, setResolvedTheme] = useState("light");
   useEffect(() => {
     const root = document.documentElement;
     const media = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -666,18 +670,13 @@ function App() {
       const preference = settings.theme || "system";
       const resolved = preference === "system" ? (media?.matches ? "dark" : "light") : preference;
       root.dataset.theme = resolved;
+      setResolvedTheme(resolved);
       root.dataset.themePreference = preference;
     };
     applyTheme();
     media?.addEventListener?.("change", applyTheme);
     return () => media?.removeEventListener?.("change", applyTheme);
   }, [settings.theme]);
-
-  const cycleTheme = () => {
-    const current = settings.theme || "system";
-    const next = current === "system" ? "dark" : current === "dark" ? "light" : "system";
-    setSettings((prev) => ({ ...prev, theme: next }));
-  };
 
   const derivedNotifications = useMemo(() => {
     const items = [];
@@ -746,31 +745,70 @@ function App() {
     pushActivity, pushNotification, openPage, undoStack, setUndoStack, autoBackups, setAutoBackups, snapshotNow, undoLast,
   };
 
+  const department=departmentFor(page);
+  const canAccess=target=>roleCanAccess(settings.currentRole || "관리자",target);
+  const [focusMode,setFocusMode]=useState(()=>{
+    try{return localStorage.getItem("flow-focus")==="on";}catch{return false;}
+  });
+  function toggleFocus(){
+    setFocusMode(!focusMode);
+    try{localStorage.setItem("flow-focus",focusMode?"off":"on");}catch{}
+  }
+  const monitor=useAutomationStatus(15000);
+  const candidates=useMemo(()=>approvalCandidates(products,suppliers,settings),[products,suppliers,settings]);
+  const tasks=coreTasks({settings,status:monitor.status,canAccess,
+    alerts:[...derivedNotifications,...notifications.filter(row=>!row.read)],
+    reviewReasons:candidates.reviewReasons,pending:candidates.pendingProducts.length+candidates.pendingSuppliers.length});
+  function followTask(task){
+    openPage(task.target);
+    if(task.anchor) requestAnimationFrame(()=>{
+      const section=document.getElementById(task.anchor);
+      if(section){section.open=true;section.scrollIntoView({block:"center"});section.querySelector("summary")?.focus({preventScroll:true});}
+    });
+  }
+
+
   return (
-    <div className="app">
+    <div className="app" data-focus={focusMode && page==="커머스 센터"}>
       <aside>
-        <div className="logo"><i>S</i><b>Seller<span>Flow</span></b></div>
-        <div className="workspace"><b>내 판매센터</b><small>● 운영형 MVP v6</small></div>
-        {menus.filter(([name]) => roleCanAccess(settings.currentRole || "관리자", name)).map(([name, icon]) => (
-          <button key={name} className={page === name ? "active" : ""} onClick={() => openPage(name)}>
-            <em>{icon}</em>{name}
-          </button>
-        ))}
+        <div className="logo"><i aria-hidden="true">◎</i><b>Flow<span> OS</span></b></div>
+        <nav aria-label="SellerFlow 메뉴">
+          <div className="workspaceNavGroup">
+            <button className={page==="커머스 센터"?"active":""} aria-current={page==="커머스 센터"?"page":undefined} onClick={()=>openPage("커머스 센터")}><em aria-hidden="true">◈</em>종합 대시보드</button>
+          </div>
+          <details className="workspaceNavGroup manualNav departmentNav" open>
+            <summary>AI 부서</summary>
+            {departments.filter(row=>canAccess(row.name)).map(row=><button key={row.name} className={page===row.name?"active":""}
+              aria-current={page===row.name?"page":undefined} onClick={()=>openPage(row.name)}><em aria-hidden="true">{row.icon}</em>{row.name}</button>)}
+          </details>
+          <div className="workspaceNavGroup">
+            <button className={page==="설정"?"active":""} onClick={()=>openPage("설정")}><em aria-hidden="true">⚙</em>연결·권한 설정</button>
+          </div>
+        </nav>
       </aside>
 
       <main>
         <header className="topHeader">
-          <div>SellerFlow / <b>{page}</b></div>
+          <div>Flow OS / <b>{page==="커머스 센터"?"종합 대시보드":page}</b></div>
           <div className="headerTools">
             <span className={`modeBadge ${settings.apiOutage ? "danger" : ""}`}>{settings.apiOutage ? "API 장애모드" : settings.systemMode}</span>
             <input id="global-search" value={globalSearch} onChange={(e) => setGlobalSearch(e.target.value)} placeholder="주문·고객·전화·상품·도매처·송장 검색" />
-            <button className="themeToggle" onClick={cycleTheme} title={`테마: ${settings.theme === "dark" ? "다크" : settings.theme === "light" ? "라이트" : "시스템"}`}>{settings.theme === "dark" ? "🌙" : settings.theme === "light" ? "☀️" : "◐"}</button>
+            <div className="appearanceSwitch" role="group" aria-label="화면 모드">
+              {[["light","일반"],["dark","다크"]].map(([theme,label])=>
+                <button key={theme} type="button" aria-pressed={resolvedTheme===theme} onClick={()=>setSettings(prev=>({...prev,theme}))}>{label}</button>)}
+            </div>
             <button className="secondary undoTop" onClick={undoLast} disabled={!undoStack.length}>↶ 되돌리기</button>
             <button className="bell" onClick={() => openPage("운영 센터")}>알림 {unreadCount}</button>
           </div>
         </header>
 
-        <section className="content">
+        <section key={page} className={page === "대시보드" ? "content" : "content workspaceContent mechanicalWorkspace"}>
+          {["주문내역", "상품 연결", "발주 관리", "운송장 관리", "CS 관리"].includes(page) &&
+            <nav className="workPath" aria-label="판매 운영 단계">
+              {[["주문내역", "주문"], ["상품 연결", "매칭"], ["발주 관리", "발주"], ["운송장 관리", "송장"], ["CS 관리", "CS"]]
+                .filter(([target]) => roleCanAccess(settings.currentRole || "관리자", target))
+                .map(([target, label]) => <button type="button" key={target} aria-current={page === target ? "step" : undefined} onClick={() => openPage(target)}>{label}</button>)}
+            </nav>}
           {page === "대시보드" && <Dashboard {...shared} derivedNotifications={derivedNotifications} globalSearch={globalSearch} setPage={openPage} />}
           {page === "운영 센터" && <OperationsPage {...shared} derivedNotifications={derivedNotifications} />}
           {page === "주문내역" && <OrderPage {...shared} orderFilter={orderFilter} globalSearch={globalSearch} />}
@@ -783,9 +821,35 @@ function App() {
           {page === "정산 분석" && <SettlementPage {...shared} />}
           {page === "성과 분석" && <InsightsPage {...shared} />}
           {page === "마진 계산기" && <MarginPage />}
+          {page==="커머스 센터" && settings.systemMode==="테스트" && <details style={{marginBottom:16}}><summary style={{cursor:"pointer",padding:14,fontWeight:700}}>산지에서 발주까지 · R34 가상 실습 열기</summary><FieldStudio/></details>}
+          {page === "커머스 센터" && <CommerceCenter {...shared} {...{candidates,monitor,tasks,followTask,focusMode,toggleFocus}} canAccess={name=>roleCanAccess(settings.currentRole || "관리자",name)} />}
+          {page === "판매 채널" && <SalesChannels {...shared} />}
+          {page === "자동 처리 현황" && <AutomationMonitor {...shared} />}
           {page === "설정" && <SettingsPage {...shared} />}
+          {department && canAccess(department.name) && <DepartmentPage department={department} openPage={openPage} visuals={<DepartmentVisuals name={page} data={shared} />}>
+            {page==="AI 상품 발굴 센터" && <AutonomousDiscovery settings={settings} setSettings={setSettings} canManage={canAccess("판매 채널")} openPage={openPage} />}
+            {department.scope==="catalog" && page==="AI 상품 발굴 센터" && <><DepartmentTool label="시장 자료 수동 보정"><MarketSignals {...shared} /><OpportunityPanel {...shared} /></DepartmentTool><DepartmentTool label="조사 기록과 직접 조사"><ProductResearchWorkspace {...shared} /><DiscoveryLab /></DepartmentTool><DepartmentTool label="상품 연결 원장"><ProductLinkPage {...shared} productFilter="all" /></DepartmentTool></>}
+            {page==="AI 등록 시기 연구소" && <DepartmentTool label="등록 시기 직접 조사"><DiscoveryLab timing /></DepartmentTool>}
+            {page==="AI 수익화 센터" && <><DepartmentTool label="운전자금·비용 수동 보정"><CashPanel {...shared} />{canAccess("상품 연결") && <ProductMarginPanel {...shared} />}</DepartmentTool>
+              {canAccess("마진 계산기") && <DepartmentTool label="가격 변경 시뮬레이션"><MarginPage /></DepartmentTool>}
+              <DepartmentTool label="정산 원장"><SettlementPage {...shared} /></DepartmentTool></>}
+            {page==="AI 농장 발주 센터" && <><DecisionCenter {...shared} canAccess={canAccess} /><SupplierReviews {...shared} />
+              {canAccess("판매 채널") && <SupplierPortalLinks suppliers={suppliers} purchaseBatches={purchaseBatches} />}
+              {canAccess("주문내역") && <DepartmentTool label="주문 원장"><OrderPage {...shared} orderFilter="all" globalSearch={globalSearch} /></DepartmentTool>}
+              <DepartmentTool label="발주 작업함"><PurchasePage {...shared} /></DepartmentTool>
+              {canAccess("도매처 관리") && <DepartmentTool label="공급처 목록"><SupplierPage {...shared} /></DepartmentTool>}</>}
+            {page==="AI 물류 관제 센터" && <><DispatchWatch {...shared} />{canAccess("판매 채널") && <DepartmentTool label="배송 조회 설정"><label className="checkLine"><input type="checkbox" checked={settings.serverShipmentMonitoring===true} onChange={event=>{const checked=event.target.checked;setSettings(previous=>({...previous,serverShipmentMonitoring:checked}));}} />송장 등록 건 배송 상태 순차 확인</label></DepartmentTool>}<DepartmentTool label="송장 작업함"><InvoicePage {...shared} invoiceFilter="all" globalSearch={globalSearch} /></DepartmentTool></>}
+            {page==="AI 고객 응대 센터" && <><ClaimPatterns {...shared} />{canAccess("판매 채널") && <NaverInbox />}
+              <DepartmentTool label="문의·클레임 작업함"><CSPage {...shared} /></DepartmentTool></>}
+            {page==="AI 판매 성장 연구소" && <><GrowthReview {...shared} /><button className="secondary" onClick={()=>openPage("대시보드")}>성과 대시보드</button><DepartmentTool label="마케팅 주문 원장"><MarketingPage {...shared} /></DepartmentTool>{canAccess("판매 채널") && <button className="secondary" onClick={()=>openPage("AI 채널 운영 센터")}>상품 상세페이지 제작</button>}<DepartmentTool label="판매 성과 상세"><InsightsPage {...shared} /></DepartmentTool></>}
+            {page==="AI 감사·품질관리 센터" && <><AutomationAudit settings={settings} openPage={openPage} />{canAccess("판매 채널") && <><AutomationCheck /><FulfillmentVerification settings={settings} setSettings={setSettings} /></>}
+              <button className="secondary" onClick={()=>openPage("자동 처리 현황")}>서버 자동화 작업 기록</button></>}
+            {page==="AI 채널 운영 센터" && <SalesChannels {...shared} />}
+          </DepartmentPage>}
         </section>
-        <div className="mobileQuickActions"><button onClick={() => openPage("주문내역")}>주문</button><button onClick={() => openPage("발주 관리")}>발주</button><button onClick={() => openPage("운송장 관리")}>송장</button><button onClick={() => openPage("CS 관리")}>CS</button></div>
+        <OperationsPet {...{resolvedTheme,settings,openPage,canAccess,tasks,followTask,monitor}} />
+
+        <div className="mobileQuickActions"><button onClick={()=>openPage("커머스 센터")}>홈</button><button onClick={()=>openPage("AI 감사·품질관리 센터")}>자동 처리</button><button onClick={()=>openPage("AI 판매 성장 연구소")}>성과</button><button onClick={()=>openPage("설정")}>설정</button></div>
       </main>
     </div>
   );
@@ -793,7 +857,7 @@ function App() {
 
 function Dashboard({ orders, products, suppliers, invoices, inquiries, returnCases, activityLogs, notifications, setNotifications, derivedNotifications, setPage, globalSearch, settings }) {
   const [range, setRange] = useState(7);
-  const data = useMemo(() => sales30.slice(-range), [range]);
+  const data = visibleSales(orders, returnCases, range);
   const issues = buildOperationsIssues(orders, products, suppliers, invoices, inquiries, returnCases);
 
   const counts = {
@@ -811,45 +875,102 @@ function Dashboard({ orders, products, suppliers, invoices, inquiries, returnCas
     ...notifications.slice(0, 8).map((n) => ({ ...n, page: n.targetPage })),
   ];
 
+  const orderTotal = data.reduce((total, day) => total + day.orderCount, 0);
+  const revenueTotal = data.reduce((total, day) => total + day.revenue, 0);
+  const stages = [
+    ["연결 필요", counts.connection, "상품 도매처 연결", "상품 연결", { productFilter: "unlinked" }],
+    ["발주 대기", counts.purchase, "도매처 주문서 생성", "발주 관리"],
+    ["운송장 대기", counts.invoice, "도매처 송장 수신", "운송장 관리", { invoiceFilter: "waiting" }],
+    ["쿠팡 등록 가능", counts.ready, "송장 등록 준비", "운송장 관리", { invoiceFilter: "ready" }],
+    ["CS 마감 임박", counts.cs, "오늘 답변 필요", "CS 관리"],
+    ["운영 위험", counts.risk, "오류·이상 주문 확인", "운영 센터"],
+  ];
+
   return (
-    <>
-      <PageHead title="대시보드" description="주문부터 발주·송장·CS까지 현재 자동화 상태를 확인합니다." actions={<button className="primary" onClick={() => setPage("운영 센터")}>오늘 할 일 {issues.length}건</button>} />
-      <div className="cards cards6">
-        {(settings.dashboardCards || defaultSettings.dashboardCards).includes("연결 필요") && <StatusCard count={counts.connection} title="연결 필요" description="상품 도매처 연결" onClick={() => setPage("상품 연결", { productFilter: "unlinked" })} />}
-        {(settings.dashboardCards || defaultSettings.dashboardCards).includes("발주 대기") && <StatusCard count={counts.purchase} title="발주 대기" description="도매처 주문서 생성" onClick={() => setPage("발주 관리")} />}
-        {(settings.dashboardCards || defaultSettings.dashboardCards).includes("운송장 대기") && <StatusCard count={counts.invoice} title="운송장 대기" description="도매처 송장 수신" onClick={() => setPage("운송장 관리", { invoiceFilter: "waiting" })} />}
-        {(settings.dashboardCards || defaultSettings.dashboardCards).includes("쿠팡 등록 가능") && <StatusCard count={counts.ready} title="쿠팡 등록 가능" description="송장 등록 준비" onClick={() => setPage("운송장 관리", { invoiceFilter: "ready" })} />}
-        {(settings.dashboardCards || defaultSettings.dashboardCards).includes("CS 마감 임박") && <StatusCard count={counts.cs} title="CS 마감 임박" description="오늘 답변 필요" onClick={() => setPage("CS 관리")} />}
-        {(settings.dashboardCards || defaultSettings.dashboardCards).includes("운영 위험") && <StatusCard count={counts.risk} title="운영 위험" description="오류·이상 주문 확인" onClick={() => setPage("운영 센터")} />}
+    <div className="commandDashboard">
+      <div className="commandHeader">
+        <h1>판매 관제</h1>
+        <div className="overviewActions"><div className="commandRanges" role="group" aria-label="조회 기간">
+              {[7, 15, 30].map(n => <button key={n} type="button" aria-pressed={range === n} onClick={() => setRange(n)}>{n}일</button>)}
+            </div><button className="commandHot" onClick={() => setPage("운영 센터")}>오늘 할 일 <strong>{issues.length}</strong> ↗</button></div>
       </div>
 
-      <div className="dashboardGrid">
-        <div className="panel">
-          <div className="panelHead">
-            <div><h2>판매 분석</h2><p>일별 주문수와 매출 흐름</p></div>
-            <div className="tabs">{[7, 15, 30].map((n) => <button key={n} className={range === n ? "on" : ""} onClick={() => setRange(n)}>{n}일</button>)}</div>
-          </div>
-          <SalesChart data={data} />
-          <div className="legend"><span className="purpleDot" /> 주문수 <span className="greenDot" /> 매출(원)</div>
-        </div>
+      <div className="dashboardSignals">
+        <div><span>기간 내 수집 주문</span><strong>{orderTotal.toLocaleString("ko-KR")}건</strong></div>
+        <div><span>기간 내 주문액</span><strong>{money(revenueTotal)}</strong></div>
+        <div><span>쿠팡 송장 등록 대기</span><strong>{counts.ready.toLocaleString("ko-KR")}건</strong></div>
+        <button type="button" onClick={() => setPage("운영 센터")}><span>운영 위험 ↗</span><strong>{counts.risk.toLocaleString("ko-KR")}건</strong></button>
+      </div>
+      <div className="commandGrid overviewGrid">
+        <WorkflowMap stages={stages} visibleStages={settings.dashboardCards || defaultSettings.dashboardCards} setPage={setPage} />
+        <section className="commandSales overviewSales" aria-labelledby="command-sales-title">
+          <div className="commandSalesTop">
+            <h2 id="command-sales-title">일별 쿠팡 주문액</h2>
 
-        <div className="panel noticePanel">
-          <div className="panelHead"><div><h2>알림 센터</h2><p>놓치면 안 되는 작업</p></div><button className="secondary" onClick={() => setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))}>모두 읽음</button></div>
-          {allNotices.length === 0 ? <EmptyLine text="현재 긴급 알림이 없습니다." /> : allNotices.slice(0, 8).map((n) => (
+          </div>
+          <div className="commandTotal"><strong>{money(revenueTotal)}</strong></div>
+          <SalesChart data={data} />
+          <div className="commandSalesFoot"><div>{orderTotal > 0 ? `주문 ${orderTotal}건` : "수집된 주문 없음"}</div><span>취소·반품 확인 건 제외</span></div>
+        </section>
+
+        <Autopilot settings={settings} products={products} setPage={setPage} />
+        <section className="commandNotices panel noticePanel">
+          <div className="panelHead"><h2>알림 센터</h2><button className="secondary" onClick={() => setNotifications(prev => prev.map(n => ({ ...n, read: true })))}>모두 읽음</button></div>
+          {allNotices.length === 0 ? <EmptyLine text="현재 긴급 알림이 없습니다." /> : allNotices.slice(0, 3).map(n => (
             <button key={n.id} className={`noticeRow ${n.level || "info"}`} onClick={() => n.page && setPage(n.page)}>
-              <span><b>{n.type}</b><small>{n.message}</small></span><em>→</em>
+              <span><b>{n.type}</b><small>{n.message}</small></span><em>↗</em>
             </button>
           ))}
-        </div>
+        </section>
       </div>
 
-      <div className="panel"><div className="panelHead"><div><h2>최근 주문내역</h2><p>실제 저장 상태 기준</p></div></div><OrderTable rows={recent} /></div>
-      <div className="panel"><div className="panelHead"><div><h2>최근 작업 로그</h2><p>중요 작업의 감사 기록</p></div></div><LogTable rows={activityLogs.slice(0, 8)} /></div>
-    </>
+      <details className="panel commandHistory"><summary>최근 주문내역</summary><OrderTable rows={recent} /></details>
+      <details className="panel commandHistory"><summary>최근 작업 로그</summary><LogTable rows={activityLogs.slice(0, 8)} /></details>
+    </div>
   );
 }
 
-function OperationsPage({ orders, setOrders, products, suppliers, invoices, inquiries, returnCases, activityLogs, openPage, pushActivity, settings }) {
+function WorkflowMap({ stages, visibleStages, setPage }) {
+  const route = stages.slice(0, 4).filter(([title]) => visibleStages.includes(title));
+  const exceptions = stages.slice(4).filter(([title]) => visibleStages.includes(title));
+  return <section className="workflowMap" aria-labelledby="workflow-map-title">
+    <div className="workflowHeader">
+      <h2 id="workflow-map-title">주문 흐름 지도</h2>
+      <button className="workflowJump" onClick={() => setPage("주문내역")}>수집 주문 보기 ↗</button>
+    </div>
+    {route.length > 0 && <div className="workflowRoute" role="group" aria-label="주문 처리 단계" style={{ "--route-count": route.length }}>
+      <svg className="workflowTracks overviewTracks" viewBox="0 0 600 166" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="workflow-violet" x2="0" y2="1">
+            <stop stopColor="#9d70ff" stopOpacity=".18" /><stop offset=".58" stopColor="#9d70ff" stopOpacity=".8" /><stop offset="1" stopColor="#903eff" stopOpacity=".18" />
+          </linearGradient>
+          <linearGradient id="workflow-blue" x2="0" y2="1">
+            <stop stopColor="#54a8ff" stopOpacity=".2" /><stop offset=".5" stopColor="#54a8ff" stopOpacity=".7" /><stop offset="1" stopColor="#1d65ff" stopOpacity=".10" />
+          </linearGradient>
+        </defs>
+        <path d="M0 36 C90 36 98 71 150 67 S225 34 300 51 S373 75 450 55 S516 35 600 44 L600 65 C515 57 500 78 450 86 S370 98 300 79 S205 92 150 96 S70 63 0 64 Z" className="overviewRibbon ribbonViolet" />
+        <path d="M0 86 C87 93 101 111 150 111 S232 86 300 104 S371 121 450 105 S527 78 600 79 L600 92 C530 92 486 131 450 130 S368 144 300 127 S211 137 150 139 S63 111 0 110 Z" className="overviewRibbon ribbonBlue" />
+        <path d="M0 136 C94 136 101 151 150 151 S246 136 300 147 S393 160 450 145 S540 107 600 107" className="overviewTrace" />
+      </svg>
+      {route.map(([title, count, description, target, options]) => (
+        <button type="button" className="workflowNode" key={title} onClick={() => setPage(target, options)}>
+          <span className="workflowNodeCount">{count.toLocaleString("ko-KR")}</span>
+          <strong>{title}</strong><small>{description}</small>
+        </button>
+      ))}
+    </div>}
+    {exceptions.length > 0 && <div className="workflowExceptions" aria-label="예외 작업">
+      {exceptions.map(([title, count, , target]) => (
+        <button type="button" key={title} onClick={() => setPage(target)}>
+          <span>{title}</span><strong>{count.toLocaleString("ko-KR")}건 ↗</strong>
+        </button>
+      ))}
+    </div>}
+    {route.length === 0 && exceptions.length === 0 && <EmptyLine text="표시할 처리 단계가 없습니다." />}
+  </section>;
+}
+
+function OperationsPage({ orders, setOrders, products, suppliers, invoices, purchaseBatches, inquiries, returnCases, activityLogs, openPage, pushActivity, settings }) {
   const [tab, setTab] = useState("할일");
   const issues = useMemo(() => buildOperationsIssues(orders, products, suppliers, invoices, inquiries, returnCases), [orders, products, suppliers, invoices, inquiries, returnCases]);
   const waiting = orders.filter(o => !o.marketing && o.purchaseStatus === "발주대기");
@@ -886,9 +1007,10 @@ function OperationsPage({ orders, setOrders, products, suppliers, invoices, inqu
     <PageHead title="운영 센터" description="오늘 할 일·오류·마감·시뮬레이션·시작/마감 체크리스트를 한곳에서 관리합니다." actions={<><span className={`healthBadge ${health==='긴급'?'danger':health==='정상'?'ok':''}`}>운영 상태 · {health}</span><button className="secondary" onClick={exportOperations}>운영 Excel</button></>} />
     <div className="tabs wideTabs">{["할일","오류함","시뮬레이션","체크리스트"].map(x=><button key={x} className={tab===x?"on":""} onClick={()=>setTab(x)}>{x}</button>)}</div>
     <div className="cards"><MiniStat title="오늘 할 일" value={tasks.length}/><MiniStat title="위험 오류" value={issues.filter(x=>x.level==="danger").length}/><MiniStat title="발주 대기" value={waiting.length}/><MiniStat title="등록 가능" value={registerReady.length}/></div>
+    {tab==="할일" && <DailyOperations {...{orders,invoices,purchaseBatches,inquiries,returnCases,suppliers,openPage,settings}} />}
     {tab==="할일" && <div className="operationsGrid"><div className="panel"><div className="panelHead"><div><h2>오늘 할 일 자동 큐</h2><p>위험 → 마감 → 일반 작업 순</p></div></div>{tasks.length? <div className="taskList">{tasks.map((t,i)=><button key={i} className={`taskRow ${t.level}`} onClick={()=>openPage(t.page)}><span className="taskIndex">{i+1}</span><span><b>{t.title}</b><small>{t.description}</small></span><em>열기 →</em></button>)}</div>:<EmptyLine text="처리할 긴급 작업이 없습니다."/>}</div><div className="panel"><div className="panelHead"><div><h2>도매처 마감</h2><p>발주/송장 남은 시간</p></div></div>{deadlines.length?deadlines.map(d=><div className="deadlineRow" key={d.supplier.id}><div><b>{d.supplier.name}</b><small>{d.supplier.method}</small></div><div><span>발주 {d.purchaseCount}건</span><strong className={(d.purchaseMinutes??999)<=60?"dangerText":""}>{formatCountdown(d.purchaseMinutes)}</strong></div><div><span>송장 {d.invoiceCount}건</span><strong className={(d.invoiceMinutes??999)<=60?"dangerText":""}>{formatCountdown(d.invoiceMinutes)}</strong></div></div>):<EmptyLine text="대기 작업 없음"/>}</div></div>}
     {tab==="오류함" && <div className="panel"><div className="panelHead"><div><h2>오류함 · 이상 주문</h2><p>실패 원인과 해결 화면을 바로 제공합니다.</p></div></div><div className="table"><table><thead><tr><th>중요도</th><th>유형</th><th>대상</th><th>원인</th><th>작업</th></tr></thead><tbody>{issues.length?issues.map(i=><tr key={i.id}><td><span className={`severity ${i.level}`}>{i.level==='danger'?'긴급':'확인'}</span></td><td>{i.type}</td><td><b>{i.target}</b></td><td>{i.message}</td><td className="actions"><button className="secondary" onClick={()=>openPage(i.page)}>해결</button><button className="secondary" onClick={()=>retryIssue(i)}>재시도</button></td></tr>):<tr><td colSpan="5">오류 없음</td></tr>}</tbody></table></div></div>}
-    {tab==="시뮬레이션" && <div className="panel"><div className="panelHead"><div><h2>자동화 사전 시뮬레이션</h2><p>지금 자동화를 실행했을 때 처리/차단될 주문을 실제 변경 없이 계산합니다.</p></div></div><div className="cards"><MiniStat title="검사 대상" value={simulation.total}/><MiniStat title="즉시 처리 가능" value={simulation.pass}/><MiniStat title="차단/검토" value={simulation.blocked}/><MiniStat title="API 재시도 한도" value={Number(settings.retryLimit||3)}/></div><p className="securityNote">실운영 모드에서도 이 버튼은 상태를 변경하지 않습니다. 실제 API 호출 전 미리보기 용도입니다.</p></div>}
+    {tab==="시뮬레이션" && <><AutomationCheck /><div className="panel"><div className="panelHead"><div><h2>자동화 사전 시뮬레이션</h2><p>지금 자동화를 실행했을 때 처리/차단될 주문을 실제 변경 없이 계산합니다.</p></div></div><div className="cards"><MiniStat title="검사 대상" value={simulation.total}/><MiniStat title="즉시 처리 가능" value={simulation.pass}/><MiniStat title="차단/검토" value={simulation.blocked}/><MiniStat title="API 재시도 한도" value={Number(settings.retryLimit||3)}/></div><p className="securityNote">실운영 모드에서도 이 버튼은 상태를 변경하지 않습니다. 실제 API 호출 전 미리보기 용도입니다.</p></div></>}
     {tab==="체크리스트" && <div className="operationsGrid"><div className="panel"><h2>아침 시작 체크리스트</h2>{morning.map((x,i)=><label className="checkLine" key={x}><input type="checkbox"/> {i+1}. {x}</label>)}</div><div className="panel"><h2>마감 전 체크리스트</h2>{closing.map((x,i)=><label className="checkLine" key={x}><input type="checkbox"/> {i+1}. {x}</label>)}</div></div>}
     <div className="panel"><div className="panelHead"><div><h2>최근 운영 기록</h2></div></div><LogTable rows={activityLogs.slice(0,12)}/></div>
   </>;
@@ -907,7 +1029,7 @@ function OrderPage({ orders, setOrders, products, setProducts, suppliers, invoic
   const selectedOrder=orders.find(o=>o.id===selectedOrderId); const toggle=id=>setSelected(p=>p.includes(id)?p.filter(x=>x!==id):[...p,id]); const toggleAll=()=>setSelected(selected.length===rows.length?[]:rows.map(o=>o.id));
   const applyBulk=(action)=>{ if(!selected.length)return alert("주문을 선택해주세요."); let patch={}; let desc=""; if(action==="hold"){const reason=prompt("보류 이유", "확인 필요"); if(reason===null)return; patch={hold:true,holdReason:reason};desc=`${selected.length}건 보류`;} if(action==="unhold"){patch={hold:false,holdReason:""};desc=`${selected.length}건 보류 해제`;} if(action==="favorite"){patch={favorite:true};desc=`${selected.length}건 즐겨찾기`;} if(action==="memo"){const memo=prompt("선택 주문에 추가할 내부 메모","");if(memo===null)return;patch={internalMemo:memo};desc=`${selected.length}건 메모 수정`;} if(!confirm(`${desc}\n\n변경 전: ${selected.length}건 선택\n변경 후: 동일 ${selected.length}건에 적용`))return; setOrders(p=>p.map(o=>selected.includes(o.id)?{...o,...patch}:o)); pushActivity("대량 주문 수정",desc); setSelected([]); };
   const bulkSupplier=()=>{ if(!selected.length)return alert("주문 선택 필요"); if(orders.some(o=>selected.includes(o.id)&&(o.purchaseBatchId||o.purchaseStatus==="발주완료")))return alert("발주 이후 도매처는 변경할 수 없습니다. 기존 발주를 먼저 확인하세요."); const name=prompt(`도매처명 입력\n${suppliers.filter(s=>s.active).map(s=>s.name).join(", ")}`); if(!name)return; if(!suppliers.some(s=>s.name===name&&s.active))return alert("사용 가능한 도매처가 아닙니다."); if(!confirm(`${selected.length}건의 주문 도매처를 ${name}(으)로 변경할까요?`))return; setOrders(p=>p.map(o=>selected.includes(o.id)?{...o,supplierOverride:name}:o)); pushActivity("대량 도매처 변경",`${selected.length}건 → ${name}`); setSelected([]); };
-  const importDemoOrder=()=>{ const active=products.filter(p=>p.active!==false&&!p.stockout); if(!active.length)return alert("자동화 사용 상품 없음"); const product=active[Math.floor(Math.random()*active.length)]; const n=Math.max(10000,...orders.map(o=>Number(String(o.id).replace(/\D/g,""))||0))+1; const id=`C${n}`; const supplier=product.supplier||"미연결"; const order={id,date:new Date().toLocaleDateString("ko-KR",{month:"2-digit",day:"2-digit"}).replace(/\.\s?/g,"/").replace(/\/$/,""),createdAt:nowIso(),customer:"데모고객",phone:"010-1234-0000",address:"경남 창원시 데모로 1",product:product.name,option:product.option,qty:1,saleAmount:product.price,supplier,purchaseStatus:supplier==="미연결"?"도매처 연결 필요":"발주대기",invoiceStatus:"송장대기",marketing:false,channelStatus:"결제완료",favorite:false,hold:false}; setOrders(p=>[order,...p]); pushActivity("주문 가져오기",`${id} 1건 추가(데모)`); pushNotification("주문 가져오기 완료",`${id} 주문을 가져왔습니다.`,"주문내역"); };
+  const importDemoOrder=()=>{ if(settings.systemMode!=="테스트")return; const active=products.filter(p=>p.active!==false&&!p.stockout); if(!active.length)return alert("자동화 사용 상품 없음"); const product=active[Math.floor(Math.random()*active.length)]; const n=Math.max(10000,...orders.map(o=>Number(String(o.id).replace(/\D/g,""))||0))+1; const id=`C${n}`; const supplier=product.supplier||"미연결"; const order={id,date:new Date().toLocaleDateString("ko-KR",{month:"2-digit",day:"2-digit"}).replace(/\.\s?/g,"/").replace(/\/$/,""),createdAt:nowIso(),source:"demo",customer:"데모고객",phone:"010-1234-0000",address:"경남 창원시 데모로 1",product:product.name,option:product.option,qty:1,saleAmount:product.price,supplier,purchaseStatus:supplier==="미연결"?"도매처 연결 필요":"발주대기",invoiceStatus:"송장대기",marketing:false,channelStatus:"결제완료",favorite:false,hold:false}; setOrders(p=>[order,...p]); pushActivity("주문 가져오기",`${id} 1건 추가(데모)`); pushNotification("주문 가져오기 완료",`${id} 주문을 가져왔습니다.`,"주문내역"); };
   const updateOrder=(id,patch,label="주문 수정")=>{if(patch.supplierOverride && orders.some(o=>o.id===id&&(o.purchaseBatchId||o.purchaseStatus==="발주완료")))return alert("발주 이후 도매처는 변경할 수 없습니다. 기존 발주를 먼저 확인하세요.");setOrders(p=>p.map(o=>o.id===id?{...o,...patch}:o));pushActivity(label,`${id} 수정`);};
   const dateParam=(offsetDays=0)=>{const d=new Date();d.setDate(d.getDate()+offsetDays);const local=new Date(d.getTime()-d.getTimezoneOffset()*60000);return local.toISOString().slice(0,10)};
   const syncCoupangNow=async()=>{
@@ -964,8 +1086,12 @@ function OrderPage({ orders, setOrders, products, setProducts, suppliers, invoic
   const timeline=selectedOrder?[{time:selectedOrder.createdAt,label:"주문 수집"},selectedOrder.purchaseBatchId&&{time:purchaseBatches.find(b=>b.id===selectedOrder.purchaseBatchId)?.createdAt,label:"발주 완료"},chosenInvoice&&{time:chosenInvoice.updatedAt,label:`운송장 ${chosenInvoice.status}`},...inquiries.filter(q=>q.orderId===selectedOrder.id).map(q=>({time:q.createdAt,label:`문의 ${q.status}`})),...returnCases.filter(c=>c.orderId===selectedOrder.id).map(c=>({time:c.createdAt,label:`${c.caseType} ${c.status}`}))].filter(Boolean).sort((a,b)=>new Date(a.time)-new Date(b.time)):[];
   const expectedShip=selectedOrder&&chosenSupplier?plusSupplierDays(selectedOrder.createdAt,chosenSupplier.shipLeadDays||1,chosenSupplier.holidays):"-"; const expectedDelivery=selectedOrder&&chosenSupplier?plusSupplierDays(selectedOrder.createdAt,(chosenSupplier.shipLeadDays||1)+(chosenSupplier.deliveryLeadDays||2),chosenSupplier.holidays):"-";
   return <>
-    <PageHead title="주문내역" description="실제 API 연결 전에는 데모 주문으로 수집·매칭·발주 흐름을 점검합니다." actions={<><button className="secondary" onClick={syncCoupangNow} disabled={syncingCoupang}>{syncingCoupang?"쿠팡 주문 가져오는 중…":"실제 쿠팡 주문 동기화(API 키 필요)"}</button><button className="secondary" onClick={importDemoOrder}>주문 가져오기(데모)</button><button className="primary" onClick={()=>openPage("발주 관리")}>발주 관리</button></>}/>
-    <div className="securityNote"><strong>테스트 모드</strong> · 쿠팡윙 API 키가 없으면 실제 주문은 수집되지 않습니다. 아래 데모 주문은 가상 데이터이며 실제 고객·주문·결제 정보가 아닙니다.</div>
+    <PageHead title="주문내역" description="실제 API 연결 전에는 데모 주문으로 수집·매칭·발주 흐름을 점검합니다." actions={<><button className="secondary" onClick={syncCoupangNow} disabled={syncingCoupang}>{syncingCoupang?"쿠팡 주문 가져오는 중…":"실제 쿠팡 주문 동기화(API 키 필요)"}</button><button className="secondary" disabled={settings.systemMode!=="테스트"} onClick={importDemoOrder}>주문 가져오기(데모)</button><button className="primary" onClick={()=>openPage("발주 관리")}>발주 관리</button></>}/>
+    {Array.isArray(settings.coupangInventory?.rows)&&<details className="panel"><summary>쿠팡 옵션 재고 · 마지막 수동 조회 {settings.coupangInventory.checkedAt}</summary>
+      <p>공급처 출고 가능 수량은 별도 확인하세요. 미연결 {settings.coupangInventory.unlinked}건 · ID 오류 {settings.coupangInventory.invalid}건</p>
+      {settings.coupangInventory.rows.map(r=><p key={r.id}>옵션 {r.id} · {r.status} · 잔여 {r.amountInStock??"미확인"}</p>)}
+    </details>}
+    <div className="securityNote"><strong>{settings.systemMode}</strong> · 데모 주문 추가는 테스트 모드에서만 가능해요. 기존 자료는 주문 출처를 확인하세요.</div>
     <div className="panel filterBar"><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="주문번호·고객·전화·주소·상품·도매처·송장번호 검색"/><select value={preset} onChange={e=>setPreset(e.target.value)}><option value="all">전체</option><option value="waiting">발주 대기</option><option value="unlinked">미연결</option><option value="hold">보류</option><option value="favorite">즐겨찾기</option><option value="risk">위험 주문</option><option value="marketing">마케팅</option></select><button className="secondary" onClick={saveFilter}>현재 필터 저장</button>{savedFilters.map(f=><button className="chip" key={f.id} onClick={()=>{setPreset(f.preset||"all");setSearch(f.search||"")}}>{f.name}</button>)}</div>
     {selected.length>0&&<div className="panel bulkBar"><b>{selected.length}건 선택</b><button className="secondary" onClick={()=>applyBulk("hold")}>보류</button><button className="secondary" onClick={()=>applyBulk("unhold")}>보류 해제</button><button className="secondary" onClick={()=>applyBulk("favorite")}>즐겨찾기</button><button className="secondary" onClick={bulkSupplier}>도매처 변경</button><button className="secondary" onClick={()=>applyBulk("memo")}>메모</button></div>}
     <div className="panel"><div className="table"><table><thead><tr><th><input type="checkbox" checked={rows.length>0&&selected.length===rows.length} onChange={toggleAll}/></th><th>핀</th><th>주문번호</th><th>날짜</th><th>고객</th><th>상품</th><th>수량</th><th>금액</th><th>도매처</th><th>발주</th><th>송장</th><th>점검</th><th>작업</th></tr></thead><tbody>{rows.length?rows.map(o=>{const rr=orderRiskReasons(o,products,suppliers,invoices);return <tr key={o.id} className={o.hold?"heldRow":""}><td><input type="checkbox" checked={selected.includes(o.id)} onChange={()=>toggle(o.id)}/></td><td><button className="iconButton" onClick={()=>updateOrder(o.id,{favorite:!o.favorite},"즐겨찾기")}>{o.favorite?"★":"☆"}</button></td><td><b>{o.id}</b>{o.hold&&<small className="subText dangerText">보류</small>}</td><td>{o.date}</td><td>{o.customer}<small className="subText">{settings.privacyMasking?maskPhone(o.phone):o.phone||"-"}</small></td><td>{o.product}<small className="subText">{o.option}</small></td><td>{o.qty}</td><td>{money(o.saleAmount)}</td><td>{o.supplier}</td><td><Tag>{csBlocked.has(o.id) ? "CS 발주차단" : o.purchaseStatus}</Tag></td><td><Tag>{o.invoiceStatus}</Tag></td><td>{rr.length?<span className="severity danger">{rr.length}개</span>:<span className="okText">정상</span>}</td><td><button className="secondary" onClick={()=>setSelectedOrderId(o.id)}>상세</button></td></tr>}):<tr><td colSpan="13">주문 없음</td></tr>}</tbody></table></div></div>
@@ -1131,6 +1257,7 @@ function PurchasePage({ returnCases, orders, setOrders, products, suppliers, inv
       pushActivity("발주 전송 테스트", batchId + " · " + supplierName + " · 외부 전송 없음");
       return { ok: true, simulated: true };
     }
+    if (!allowSupplierTransfer(settings,items)) return {ok:false,blocked:true};
     if (!supplier?.dispatchEnabled) {
       upsertDispatch({ id: dispatchId, batchId, supplierName, status: "수동전송", attempt, updatedAt: nowIso(), message: "도매처 자동전송이 꺼져 있습니다." });
       return { ok: false, manual: true };
@@ -1188,6 +1315,7 @@ function PurchasePage({ returnCases, orders, setOrders, products, suppliers, inv
     const info = deliveryInfo(batch, supplierName);
     if (deliveryConfirmed(info)) return;
     const test = settings.systemMode === "테스트";
+    if(!test&&!allowSupplierTransfer(settings,batchSupplierOrders(batch,supplierName)))return alert("실제 주문과 운영 상태 확인이 필요합니다.");
     const question = test
       ? `${supplierName} · ${batch.id}\n테스트용 전달 확인을 기록할까요? 실제 도매처 전달완료로 처리하지 않습니다.`
       : `${supplierName} · ${batch.id}\n해당 오픈채팅방에 올바른 발주서와 메시지를 실제로 전송했나요? 파일 저장이나 공유창 열기만 했다면 취소하세요.`;
@@ -1221,6 +1349,7 @@ function PurchasePage({ returnCases, orders, setOrders, products, suppliers, inv
   };
 
   const shareSupplierFile = async (batch, supplierName) => {
+    if(!allowSupplierTransfer(settings,batchSupplierOrders(batch,supplierName)))return alert("실운영에서 확인된 쿠팡 주문만 공유할 수 있어요.");
     if (checkPurchaseBlock(batchSupplierOrders(batch, supplierName))) return;
     const key = `${batch.id}-${supplierName}`;
     if (sharingKey) return;
@@ -1267,8 +1396,10 @@ function PurchasePage({ returnCases, orders, setOrders, products, suppliers, inv
 
   const createPurchaseZip = async () => {
     if (settings.systemMode === "실운영") return alert("실운영 발주는 서버 자동화가 처리합니다. 설정에서 서버 연결·원가 한도와 처리 결과를 확인하세요.");
+    if (settings.systemMode !== "테스트")return alert("준비 모드에서는 발주 상태를 바꾸거나 발주서를 전송하지 않아요.");
     if (processing || purchaseBusyRef.current) return;
     const targets = selectedOrders;
+    if(targets.some(o=>o.source==="coupang"||o.source==="naver"))return alert("실제 마켓 주문은 테스트 발주에서 제외하세요.");
     if (!targets.length) return alert("발주할 주문을 선택해주세요.");
     if (selectedIssues.length) return alert(`발주 전 검증에 실패했습니다.\n\n${selectedIssues.slice(0, 10).map((x) => `${x.id}: ${x.message}`).join("\n")}\n\n문제를 해결한 뒤 다시 시도해주세요.`);
     const safety=targets.filter(o=>Number(o.saleAmount||0)>=Number(settings.highValueThreshold||100000)||Number(o.qty||0)>=Number(settings.bulkQtyThreshold||5));
@@ -1638,14 +1769,17 @@ function CSPage({ settings, orders, suppliers, invoices, inquiries, setInquiries
   const reply = (item) => {
     if (settings.systemMode === "실운영") {
       if (item.source !== "coupang" || !item.inquiryId) return alert("실제 쿠팡 문의가 아닙니다.");
-      const answer = window.prompt("실제 고객에게 전송할 답변을 입력하세요.", item.approvedAnswer || "");
+      if (!inquiryKey(item)) return alert("문의 원문과 주문 정보를 다시 동기화해 주세요.");
+      const draft = inquiryDraft(item.content);
+      const answer = window.prompt(`자동 분류 · ${draft.category}\n문의 원문 · ${item.content}\n실제 고객에게 보낼 답변을 확인하세요.`, item.approvedAnswer || item.draft || draft.draft);
       if (!answer?.trim() || !window.confirm("이 답변을 서버 전송 대상으로 승인할까요?")) return;
-      setInquiries(prev => prev.map(q => q.id === item.id ? { ...q, approvedAnswer: answer.trim(), status: "답변전송대기" } : q));
+      setInquiries(prev => prev.map(q => confirmReply(q,item,answer)));
       return;
     }
     if (settings.systemMode !== "테스트") return alert("실운영 모드와 서버 연결이 필요합니다.");
     if (item.status === "답변완료") return alert("이미 답변한 문의입니다.");
-    const answer = window.prompt("고객에게 보낼 답변을 입력하세요.", item.answer || "");
+    const draft = inquiryDraft(item.content);
+    const answer = window.prompt(`자동 분류 · ${draft.category}\n답변 초안을 확인하세요.`, item.answer || item.draft || draft.draft);
     if (answer === null || !answer.trim()) return;
     setInquiries((prev) => prev.map((q) => q.id === item.id ? { ...q, answer: answer.trim(), status: "답변완료" } : q));
     log("고객문의 답변", item, answer.trim());
@@ -1753,7 +1887,7 @@ function CSPage({ settings, orders, suppliers, invoices, inquiries, setInquiries
     <>
       <PageHead title="CS 관리" description="문의·반품·취소를 기간별로 집계하고, 단순변심만 자동 처리합니다." actions={<div className="tabs">{[0, 1, 7, 15, 30].map((n) => <button key={n} className={range === n ? "on" : ""} onClick={() => setRange(n)}>{n === 0 ? "전체" : n === 1 ? "오늘" : `${n}일`}</button>)}</div>} />
       <div className="cards"><MiniStat title="문의" value={stats.inquiry} /><MiniStat title="반품" value={stats.return} /><MiniStat title="취소" value={stats.cancel} /><MiniStat title="처리대기" value={stats.pending} /></div>
-      <div className="panel"><div className="panelHead"><div><h2>고객 문의</h2><p>마감 임박 순</p></div></div><div className="table"><table><thead><tr><th>문의</th><th>주문</th><th>상품</th><th>내용</th><th>마감</th><th>상태</th><th>작업</th></tr></thead><tbody>{[...rangeInquiries].sort((a, b) => (a.deadline === "오늘" ? -1 : 1) - (b.deadline === "오늘" ? -1 : 1)).map((q) => <tr key={q.id}><td><b>{q.id}</b></td><td>{q.orderId}</td><td>{q.product}</td><td>{q.content}<small className="subText">{q.answer && `답변: ${q.answer}`}</small></td><td>{q.deadline}{q.deadline === "오늘" && q.status !== "답변완료" && <span className="dangerText"> 마감 임박</span>}</td><td><Tag>{q.status}</Tag></td><td><button className="secondary" onClick={() => reply(q)} disabled={q.status === "답변완료"}>{q.status === "답변완료" ? "답변완료" : "답변"}</button></td></tr>)}</tbody></table></div></div>
+      <div className="panel"><div className="panelHead"><div><h2>고객 문의</h2><p>마감 임박 순</p></div></div><div className="table"><table><thead><tr><th>문의</th><th>주문</th><th>상품</th><th>내용</th><th>마감</th><th>상태</th><th>작업</th></tr></thead><tbody>{[...rangeInquiries].sort((a, b) => (a.deadline === "오늘" ? -1 : 1) - (b.deadline === "오늘" ? -1 : 1)).map((q) => <tr key={q.id}><td><b>{q.id}</b></td><td>{q.orderId}</td><td>{q.product}</td><td><Tag>{q.category || inquiryDraft(q.content).category}</Tag><div>{q.content}</div><small className="subText">{q.answer && `답변: ${q.answer}`}</small></td><td>{q.deadline}{q.deadline === "오늘" && q.status !== "답변완료" && <span className="dangerText"> 마감 임박</span>}</td><td><Tag>{q.status}</Tag></td><td><button className="secondary" onClick={() => reply(q)} disabled={q.status === "답변완료"}>{q.status === "답변완료" ? "답변완료" : "답변"}</button></td></tr>)}</tbody></table></div></div>
       <div className="panel"><div className="panelHead"><div><h2>반품·취소</h2><p>단순변심 자동 / 품질·오배송·파손·사기의심 수동</p></div></div><div className="table"><table><thead><tr><th>접수</th><th>종류</th><th>주문</th><th>사유</th><th>도매처</th><th>출고</th><th>상태</th><th>작업</th></tr></thead><tbody>{rangeCases.map((item) => <tr key={item.id}><td><b>{item.id}</b></td><td>{item.caseType}</td><td>{item.orderId}</td><td>{item.reason}</td><td>{item.supplier || orderFor(item.orderId)?.supplier || "-"}</td><td>{item.shipped ? "출고됨" : "출고 전"}</td><td><Tag>{item.status}</Tag></td><td className="actions"><button className="secondary" disabled={item.processed} onClick={() => item.reason === "단순변심" ? handleCase(item) : item.resolution ? completeManual(item) : handleCase(item)}>{item.processed ? "처리완료" : item.reason === "단순변심" ? "자동처리" : item.resolution ? `${item.resolution} 완료처리` : "수동검토"}</button><button className="secondary" onClick={() => setSelectedCaseId(item.id)}>상세보기</button></td></tr>)}</tbody></table></div></div>
       {selectedCase && <div className="panel"><div className="panelHead"><div><h2>CS 상세보기</h2><p>{selectedCase.id} · {selectedCase.orderId}</p></div><button className="secondary" onClick={() => setSelectedCaseId(null)}>닫기</button></div><div className="detailGrid"><Detail label="상품" value={selectedCase.product} /><Detail label="고객" value={selectedCase.customer} /><Detail label="사유" value={selectedCase.reason} /><Detail label="도매처" value={selectedCase.supplier || orderFor(selectedCase.orderId)?.supplier || "-"} /><Detail label="검토 메모" value={selectedCase.reviewNote || "없음"} /><Detail label="도매처 회신" value={selectedCase.supplierReply || "대기"} /><Detail label="처리 결과" value={selectedCase.resolution || "미정"} /><Detail label="배송비 부담" value={supplierFor(selectedCase)?.returnShippingPayer || "미정"} /></div><div className="evidenceBlock"><b>증빙 내용</b><p>{selectedCase.evidence || "등록된 증빙이 없습니다."}</p><label className="secondary fileLabel">사진 추가<input type="file" accept="image/*" multiple onChange={(e) => addImages(selectedCase, e.target.files)} /></label><div className="imageRow">{(selectedCase.evidenceImages || []).map((src, index) => <div key={index} className="imageThumb"><img src={src} alt={`증빙 ${index + 1}`} /><button onClick={() => setReturnCases((prev) => prev.map((c) => c.id === selectedCase.id ? { ...c, evidenceImages: c.evidenceImages.filter((_, i) => i !== index) } : c))}>×</button></div>)}</div></div></div>}
       <div className="panel"><div className="panelHead"><div><h2>CS 처리 로그</h2></div><button className="secondary" onClick={() => setCsLogs([])}>로그 비우기</button></div><LogTable rows={csLogs} /></div>
@@ -1769,18 +1903,34 @@ function SettingsPage({ settings,setSettings,orders,products,suppliers,invoices,
   const lockDispatchNow=async()=>{try{await fetch("/api/auth-logout",{method:"POST",credentials:"same-origin"});alert("자동전송 잠금을 다시 걸었습니다.")}catch{alert("잠금 처리 실패")}};
   const payload=()=>({version:DATA_VERSION,exportedAt:nowIso(),orders,products,suppliers,invoices,purchaseBatches,purchaseDispatches,inquiries,returnCases,csLogs,invoiceLogs,activityLogs,notifications,marketingLogs,settings});
   const backup=()=>saveBlob(new Blob([JSON.stringify(payload(),null,2)],{type:"application/json"}),`SellerFlow_backup_${new Date().toISOString().slice(0,10)}.json`);
-  const restore=async file=>{if(!file)return;try{const d=JSON.parse(await file.text());validateBackup(d);if(!confirm("백업으로 현재 데이터를 교체할까요? 먼저 현재 JSON 백업을 보관하세요."))return;setOrders(d.orders);setProducts(d.products);setSuppliers(d.suppliers);setInvoices(d.invoices||[]);setPurchaseBatches(d.purchaseBatches||[]);setPurchaseDispatches(d.purchaseDispatches||[]);setInquiries(d.inquiries||[]);setReturnCases(d.returnCases||[]);setCsLogs(d.csLogs||[]);setInvoiceLogs(d.invoiceLogs||[]);setActivityLogs(d.activityLogs||[]);setNotifications(d.notifications||[]);setMarketingLogs(d.marketingLogs||[]);setSettings({...defaultSettings,...(d.settings||{}),dataVersion:DATA_VERSION});alert("백업 복원 완료")}catch{alert("SellerFlow 백업 파일이 아닙니다.")} if(restoreRef.current)restoreRef.current.value=""};
+  const restore=async file=>{if(!file)return;try{const d=JSON.parse(await file.text());validateBackup(d);if(!confirm("백업으로 현재 데이터를 교체할까요? 먼저 현재 JSON 백업을 보관하세요.\n"+recoveryNotice))return;setOrders(d.orders);setProducts(d.products);setSuppliers(d.suppliers);setInvoices(d.invoices||[]);setPurchaseBatches(d.purchaseBatches||[]);setPurchaseDispatches(d.purchaseDispatches||[]);setInquiries(d.inquiries||[]);setReturnCases(d.returnCases||[]);setCsLogs(d.csLogs||[]);setInvoiceLogs(d.invoiceLogs||[]);setActivityLogs(d.activityLogs||[]);setNotifications(d.notifications||[]);setMarketingLogs(d.marketingLogs||[]);setSettings(current=>localRecoverySettings(defaultSettings,d.settings,current));alert("백업 복원 완료")}catch{alert("SellerFlow 백업 파일이 아닙니다.")} if(restoreRef.current)restoreRef.current.value=""};
   const integrityCheck=()=>{const issues=[];orders.forEach(o=>{if(!products.some(p=>p.name===o.product))issues.push(`${o.id}: 상품 데이터 없음`);if(o.purchaseStatus==="발주완료"&&!o.marketing&&!invoices.some(r=>r.id===o.id))issues.push(`${o.id}: 운송장 행 없음`);if(o.supplier!=="미연결"&&!suppliers.some(s=>s.name===o.supplier))issues.push(`${o.id}: 없는 도매처 ${o.supplier}`)});const dup={};invoices.forEach(r=>{if(r.invoice)dup[r.invoice]=(dup[r.invoice]||0)+1});Object.entries(dup).filter(([,n])=>n>1).forEach(([x])=>issues.push(`중복 송장 ${x}`));alert(issues.length?`점검 ${issues.length}건\n\n${issues.slice(0,15).join("\n")}`:"데이터 무결성 이상 없음")};
-  const restoreAuto=s=>{if(!confirm("이 자동 백업 시점으로 복구할까요?"))return;const d=validateBackup(s.data);d.returnCases=(d.returnCases||[]).map(c=>({...c,evidenceImages:returnCases.find(x=>x.id===c.id)?.evidenceImages||c.evidenceImages||[]}));setOrders(d.orders||[]);setProducts(d.products||[]);setSuppliers(d.suppliers||[]);setInvoices(d.invoices||[]);setPurchaseBatches(d.purchaseBatches||[]);setPurchaseDispatches(d.purchaseDispatches||[]);setInquiries(d.inquiries||[]);setReturnCases(d.returnCases||[]);setCsLogs(d.csLogs||[]);setInvoiceLogs(d.invoiceLogs||[]);setActivityLogs(d.activityLogs||[]);setNotifications(d.notifications||[]);setMarketingLogs(d.marketingLogs||[]);setSettings({...defaultSettings,...(d.settings||{}),dataVersion:DATA_VERSION});alert("자동 백업 복구 완료")};
-  return <><PageHead title="설정" description="테마·역할·운영모드·API 상태·안전장치·개인정보·백업·알림을 관리합니다."/><AutomationPanel settings={settings} setSettings={setSettings}/>
-  <div className="panel"><h2>운영 모드 / 권한</h2><div className="formGrid"><Field label="현재 역할"><select value={settings.currentRole} onChange={e=>setSettings({...settings,currentRole:e.target.value})}><option>관리자</option><option>발주 담당</option><option>CS 담당</option><option>조회 전용</option></select></Field><Field label="시스템 모드"><select value={settings.systemMode} onChange={e=>setSettings({...settings,systemMode:e.target.value})}><option>테스트</option><option>실운영 준비</option><option>실운영</option></select></Field><Field label="화면 테마"><select value={settings.theme || "system"} onChange={e=>setSettings({...settings,theme:e.target.value})}><option value="system">시스템 설정</option><option value="light">라이트</option><option value="dark">다크</option></select></Field><Field label="API 상태"><input readOnly value={settings.apiOutage?"장애모드":settings.wingStatus||"미연결"}/></Field><Field label="마지막 동기화"><input readOnly value={settings.apiLastSyncAt?new Date(settings.apiLastSyncAt).toLocaleString("ko-KR"):"아직 없음"}/></Field><Field label="API 성공률"><input readOnly value={`${Number(settings.apiSuccessRate||0)}%`}/></Field><Field label="자동 재시도 횟수"><input type="number" min="0" max="5" value={settings.retryLimit} onChange={e=>setSettings({...settings,retryLimit:Number(e.target.value)})}/></Field><Field label="고가 주문 확인 기준"><input type="number" value={settings.highValueThreshold} onChange={e=>setSettings({...settings,highValueThreshold:Number(e.target.value)})}/></Field><Field label="다량 주문 확인 기준"><input type="number" value={settings.bulkQtyThreshold} onChange={e=>setSettings({...settings,bulkQtyThreshold:Number(e.target.value)})}/></Field><Field label="발주 자동전송"><select value={settings.autoPurchaseDispatch?"켜기":"끄기"} onChange={e=>setSettings({...settings,autoPurchaseDispatch:e.target.value==="켜기"})}><option>켜기</option><option>끄기</option></select></Field><Field label="자동전송 재시도"><input type="number" min="1" max="5" value={settings.purchaseDispatchRetryLimit||3} onChange={e=>setSettings({...settings,purchaseDispatchRetryLimit:Number(e.target.value)})}/></Field><Field label="전송 API 경로"><input value={settings.purchaseDispatchEndpoint||"/api/purchase-dispatch"} onChange={e=>setSettings({...settings,purchaseDispatchEndpoint:e.target.value})}/></Field></div><div className="formActions left"><button className={settings.apiOutage?"dangerButton":"secondary"} onClick={()=>setSettings({...settings,apiOutage:!settings.apiOutage})}>{settings.apiOutage?"API 장애모드 해제":"API 장애모드 켜기"}</button><button className="secondary" onClick={()=>setSettings({...settings,apiLastSyncAt:nowIso(),apiSuccessRate:100,wingStatus:"연결 테스트 통과(데모)"})}>API 상태 테스트(데모)</button><button className="secondary" onClick={testDispatchServer}>발주 자동전송 서버 테스트</button><button className="secondary" onClick={unlockDispatchNow}>자동전송 잠금 해제</button><button className="secondary" onClick={lockDispatchNow}>자동전송 잠금</button></div><p className="securityNote">자동전송은 서버의 관리자 비밀번호 세션으로 보호됩니다. 비밀번호와 API Secret은 브라우저 저장소에 저장하지 않습니다. 쿠팡 주문 조회 API는 연결 준비가 되어 있으며, 실제 송장·승인 답변·입고완료 단순변심 환불은 서버 자동화에서 처리합니다. 실제 계정 연동 검증 후 사용하세요.</p></div>
-<div className="panel"><h2>쿠팡 Open API</h2><div className="formGrid"><Field label="Vendor ID(표시용)"><input value={settings.vendorId||""} onChange={e=>setSettings({...settings,vendorId:e.target.value})} placeholder="A00..."/></Field><Field label="키 저장 위치"><input readOnly value="서버 환경변수(Vercel)"/></Field><Field label="연결 모드"><input readOnly value="주문 조회(읽기 전용)"/></Field></div><div className="formActions left"><button className="secondary" onClick={testCoupangAPI}>쿠팡 API 설정 확인</button><button className="secondary" onClick={()=>setSettings({...settings,systemMode:"테스트"})}>테스트 모드 유지</button></div><p className="securityNote">Access Key와 Secret Key는 이 화면이나 브라우저 저장소에 넣지 않습니다. 현재는 API 키가 없으면 테스트 모드로 동작합니다. 실제 주문 조회부터 검증한 뒤 송장 등록·CS 답변·반품 승인 같은 쓰기 작업은 별도 승인과 테스트를 거쳐 연결해야 합니다.</p></div>
-    <div className="panel"><h2>개인정보 / 보관 정책</h2><div className="formGrid"><Field label="목록 개인정보 마스킹"><select value={settings.privacyMasking?"사용":"해제"} onChange={e=>setSettings({...settings,privacyMasking:e.target.value==="사용"})}><option>사용</option><option>해제</option></select></Field><Field label="보관기간(일)"><input type="number" min="30" value={settings.dataRetentionDays} onChange={e=>setSettings({...settings,dataRetentionDays:Number(e.target.value)})}/></Field><Field label="자동 정리"><select value={settings.autoRetentionCleanup?"사용":"해제"} onChange={e=>setSettings({...settings,autoRetentionCleanup:e.target.value==="사용"})}><option>해제</option><option>사용</option></select></Field><Field label="자동 백업 간격(분)"><input type="number" min="1" value={settings.autoBackupMinutes} onChange={e=>setSettings({...settings,autoBackupMinutes:Number(e.target.value)})}/></Field></div></div>
-  <div className="panel"><h2>보내는 사람</h2><div className="formGrid"><Field label="이름"><input value={settings.senderName} onChange={e=>setSettings({...settings,senderName:e.target.value})}/></Field><Field label="전화번호"><input value={settings.senderPhone} onChange={e=>setSettings({...settings,senderPhone:e.target.value})}/></Field><Field label="주소"><input value={settings.senderAddress} onChange={e=>setSettings({...settings,senderAddress:e.target.value})}/></Field></div></div>
-  <div className="panel"><h2>알림</h2><div className="toggleGrid">{[["notifyOrderImport","주문 가져오기"],["notifyInvoiceDeadline","송장 마감"],["notifyCsRisk","CS 위험"],["notifyPurchaseDelay","발주 지연"],["notifyInvoiceMatchFail","송장 실패"],["notifyRegisterDone","등록 완료"]].map(([k,l])=><label key={k}><input type="checkbox" checked={Boolean(settings[k])} onChange={e=>setSettings({...settings,[k]:e.target.checked})}/> {l}</label>)}</div><div className="formActions left"><button className="secondary" onClick={requestNotifications}>브라우저 알림 권한</button><button className="secondary" onClick={()=>pushNotification("테스트 알림","SellerFlow 알림 정상","대시보드")}>알림 테스트</button></div></div>
-  <div className="panel"><h2>대시보드 카드</h2><div className="toggleGrid">{defaultSettings.dashboardCards.map(card=><label key={card}><input type="checkbox" checked={(settings.dashboardCards||defaultSettings.dashboardCards).includes(card)} onChange={e=>{const cur=settings.dashboardCards||defaultSettings.dashboardCards;setSettings({...settings,dashboardCards:e.target.checked?[...new Set([...cur,card])]:cur.filter(x=>x!==card)})}}/> {card}</label>)}</div></div>
-  <div className="panel"><h2>백업 / 복구 / 되돌리기</h2><div className="formActions left"><button className="secondary" onClick={backup}>JSON 백업</button><label className="secondary fileLabel">백업 복원<input ref={restoreRef} type="file" accept=".json" onChange={e=>restore(e.target.files?.[0])}/></label><button className="secondary" onClick={integrityCheck}>무결성 점검</button><button className="secondary" disabled={!undoStack.length} onClick={undoLast}>최근 작업 되돌리기</button></div><h3>자동 백업</h3>{autoBackups.length?autoBackups.map(s=><div className="backupRow" key={s.id}><span>{new Date(s.time).toLocaleString("ko-KR")}</span><button className="secondary" onClick={()=>restoreAuto(s)}>복구</button></div>):<p className="muted">자동 백업은 설정한 간격으로 생성됩니다.</p>}<button className="dangerButton" onClick={()=>setAutoBackups([])}>자동 백업 목록 비우기</button></div>
-  </>;
+  const restoreAuto=s=>{if(!confirm("이 자동 백업 시점으로 복구할까요?\n"+recoveryNotice))return;const d={...validateBackup(s.data)};d.returnCases=(d.returnCases||[]).map(c=>({...c,evidenceImages:returnCases.find(x=>x.id===c.id)?.evidenceImages||c.evidenceImages||[]}));setOrders(d.orders||[]);setProducts(d.products||[]);setSuppliers(d.suppliers||[]);setInvoices(d.invoices||[]);setPurchaseBatches(d.purchaseBatches||[]);setPurchaseDispatches(d.purchaseDispatches||[]);setInquiries(d.inquiries||[]);setReturnCases(d.returnCases||[]);setCsLogs(d.csLogs||[]);setInvoiceLogs(d.invoiceLogs||[]);setActivityLogs(d.activityLogs||[]);setNotifications(d.notifications||[]);setMarketingLogs(d.marketingLogs||[]);setSettings(current=>localRecoverySettings(defaultSettings,d.settings,current));alert("자동 백업 복구 완료")};
+  return <div className="settingsConsole">
+  <PageHead title="설정" description="자동화 상태와 복구 지점"/>
+  <div className="settingsOverview">
+    <AutomationPanel settings={settings} setSettings={setSettings}/>
+    <section className="panel backupOverview" aria-labelledby="backup-overview-title">
+      <div className="panelHead"><h2 id="backup-overview-title">복구 지점</h2></div>
+      <strong>{autoBackups.length ? new Date(autoBackups[0].time).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }) : "생성된 자동 백업이 없어요"}</strong>
+      <p>{autoBackups.length ? `이 브라우저에 자동 백업 ${autoBackups.length}개` : "자동 백업 주기는 보관 정책에서 확인할 수 있어요."}</p>
+      <button className="secondary" onClick={backup}>JSON 백업 다운로드</button>
+    </section>
+  </div>
+  <div className="settingsGroups">
+    <section aria-label="운영과 연결"><h2>운영과 연결</h2>
+  <details className="panel settingsGroup"><summary>운영 모드 / 권한</summary><div className="settingsGroupBody"><div className="formGrid"><Field label="현재 역할"><select value={settings.currentRole} onChange={e=>setSettings({...settings,currentRole:e.target.value})}><option>관리자</option><option>발주 담당</option><option>CS 담당</option><option>조회 전용</option></select></Field><Field label="시스템 모드"><select value={settings.systemMode} onChange={e=>setSettings({...settings,systemMode:e.target.value})}><option>테스트</option><option>실운영 준비</option><option>실운영</option></select></Field><Field label="화면 테마"><select value={settings.theme || "system"} onChange={e=>setSettings({...settings,theme:e.target.value})}><option value="system">시스템 설정</option><option value="light">일반 모드</option><option value="dark">다크</option></select></Field><Field label="API 상태"><input readOnly value={settings.apiOutage?"장애모드":settings.wingStatus||"미연결"}/></Field><Field label="마지막 동기화"><input readOnly value={settings.apiLastSyncAt?new Date(settings.apiLastSyncAt).toLocaleString("ko-KR"):"아직 없음"}/></Field><Field label="API 성공률"><input readOnly value={`${Number(settings.apiSuccessRate||0)}%`}/></Field><Field label="자동 재시도 횟수"><input type="number" min="0" max="5" value={settings.retryLimit} onChange={e=>setSettings({...settings,retryLimit:Number(e.target.value)})}/></Field><Field label="고가 주문 확인 기준"><input type="number" value={settings.highValueThreshold} onChange={e=>setSettings({...settings,highValueThreshold:Number(e.target.value)})}/></Field><Field label="다량 주문 확인 기준"><input type="number" value={settings.bulkQtyThreshold} onChange={e=>setSettings({...settings,bulkQtyThreshold:Number(e.target.value)})}/></Field><Field label="발주 자동전송"><select value={settings.autoPurchaseDispatch?"켜기":"끄기"} onChange={e=>setSettings({...settings,autoPurchaseDispatch:e.target.value==="켜기"})}><option>켜기</option><option>끄기</option></select></Field><Field label="자동전송 재시도"><input type="number" min="1" max="5" value={settings.purchaseDispatchRetryLimit||3} onChange={e=>setSettings({...settings,purchaseDispatchRetryLimit:Number(e.target.value)})}/></Field><Field label="전송 API 경로"><input value={settings.purchaseDispatchEndpoint||"/api/purchase-dispatch"} onChange={e=>setSettings({...settings,purchaseDispatchEndpoint:e.target.value})}/></Field></div><div className="formActions left"><button className={settings.apiOutage?"dangerButton":"secondary"} onClick={()=>setSettings({...settings,apiOutage:!settings.apiOutage})}>{settings.apiOutage?"API 장애모드 해제":"API 장애모드 켜기"}</button><button className="secondary" onClick={()=>setSettings({...settings,apiLastSyncAt:nowIso(),apiSuccessRate:100,wingStatus:"연결 테스트 통과(데모)"})}>API 상태 테스트(데모)</button><button className="secondary" onClick={testDispatchServer}>발주 자동전송 서버 테스트</button><button className="secondary" onClick={unlockDispatchNow}>자동전송 잠금 해제</button><button className="secondary" onClick={lockDispatchNow}>자동전송 잠금</button></div><p className="securityNote">자동전송은 서버의 관리자 비밀번호 세션으로 보호됩니다. 비밀번호와 API Secret은 브라우저 저장소에 저장하지 않습니다. 쿠팡 주문 조회 API는 연결 준비가 되어 있으며, 실제 송장·승인 답변·입고완료 단순변심 환불은 서버 자동화에서 처리합니다. 실제 계정 연동 검증 후 사용하세요.</p></div></details>
+<details className="panel settingsGroup"><summary>쿠팡 Open API</summary><div className="settingsGroupBody"><div className="formGrid"><Field label="Vendor ID(표시용)"><input value={settings.vendorId||""} onChange={e=>setSettings({...settings,vendorId:e.target.value})} placeholder="A00..."/></Field><Field label="키 저장 위치"><input readOnly value="서버 환경변수(Vercel)"/></Field><Field label="연결 모드"><input readOnly value="주문 조회(읽기 전용)"/></Field></div><div className="formActions left"><button className="secondary" onClick={testCoupangAPI}>쿠팡 API 설정 확인</button><button className="secondary" onClick={()=>setSettings({...settings,systemMode:"테스트"})}>테스트 모드 유지</button></div><p className="securityNote">Access Key와 Secret Key는 이 화면이나 브라우저 저장소에 넣지 않습니다. 현재는 API 키가 없으면 테스트 모드로 동작합니다. 실제 주문 조회부터 검증한 뒤 송장 등록·CS 답변·반품 승인 같은 쓰기 작업은 별도 승인과 테스트를 거쳐 연결해야 합니다.</p></div></details>
+  <details className="panel settingsGroup"><summary>보내는 사람</summary><div className="settingsGroupBody"><div className="formGrid"><Field label="이름"><input value={settings.senderName} onChange={e=>setSettings({...settings,senderName:e.target.value})}/></Field><Field label="전화번호"><input value={settings.senderPhone} onChange={e=>setSettings({...settings,senderPhone:e.target.value})}/></Field><Field label="주소"><input value={settings.senderAddress} onChange={e=>setSettings({...settings,senderAddress:e.target.value})}/></Field></div></div></details>
+    </section>
+    <section aria-label="데이터와 화면"><h2>데이터와 화면</h2>
+  <details className="panel settingsGroup"><summary>백업 / 복구 / 되돌리기</summary><div className="settingsGroupBody"><div className="formActions left"><label className="secondary fileLabel">백업 복원<input ref={restoreRef} type="file" accept=".json" onChange={e=>restore(e.target.files?.[0])}/></label><button className="secondary" onClick={integrityCheck}>무결성 점검</button><button className="secondary" disabled={!undoStack.length} onClick={undoLast}>최근 작업 되돌리기</button></div><h3>자동 백업</h3>{autoBackups.length?autoBackups.map(s=><div className="backupRow" key={s.id}><span>{new Date(s.time).toLocaleString("ko-KR")}</span><button className="secondary" onClick={()=>restoreAuto(s)}>복구</button></div>):<p className="muted">자동 백업은 설정한 간격으로 생성됩니다.</p>}<button className="dangerButton" onClick={()=>setAutoBackups([])}>자동 백업 목록 비우기</button></div></details>
+    <details className="panel settingsGroup"><summary>개인정보 / 보관 정책</summary><div className="settingsGroupBody"><div className="formGrid"><Field label="목록 개인정보 마스킹"><select value={settings.privacyMasking?"사용":"해제"} onChange={e=>setSettings({...settings,privacyMasking:e.target.value==="사용"})}><option>사용</option><option>해제</option></select></Field><Field label="보관기간(일)"><input type="number" min="30" value={settings.dataRetentionDays} onChange={e=>setSettings({...settings,dataRetentionDays:Number(e.target.value)})}/></Field><Field label="자동 정리"><select value={settings.autoRetentionCleanup?"사용":"해제"} onChange={e=>setSettings({...settings,autoRetentionCleanup:e.target.value==="사용"})}><option>해제</option><option>사용</option></select></Field><Field label="자동 백업 간격(분)"><input type="number" min="1" value={settings.autoBackupMinutes} onChange={e=>setSettings({...settings,autoBackupMinutes:Number(e.target.value)})}/></Field></div></div></details>
+  <details className="panel settingsGroup"><summary>알림</summary><div className="settingsGroupBody"><div className="toggleGrid">{[["notifyOrderImport","주문 가져오기"],["notifyInvoiceDeadline","송장 마감"],["notifyCsRisk","CS 위험"],["notifyPurchaseDelay","발주 지연"],["notifyInvoiceMatchFail","송장 실패"],["notifyRegisterDone","등록 완료"]].map(([k,l])=><label key={k}><input type="checkbox" checked={Boolean(settings[k])} onChange={e=>setSettings({...settings,[k]:e.target.checked})}/> {l}</label>)}</div><div className="formActions left"><button className="secondary" onClick={requestNotifications}>브라우저 알림 권한</button><button className="secondary" onClick={()=>pushNotification("테스트 알림","SellerFlow 알림 정상","대시보드")}>알림 테스트</button></div></div></details>
+  <details className="panel settingsGroup"><summary>대시보드 카드</summary><div className="settingsGroupBody"><div className="toggleGrid">{defaultSettings.dashboardCards.map(card=><label key={card}><input type="checkbox" checked={(settings.dashboardCards||defaultSettings.dashboardCards).includes(card)} onChange={e=>{const cur=settings.dashboardCards||defaultSettings.dashboardCards;setSettings({...settings,dashboardCards:e.target.checked?[...new Set([...cur,card])]:cur.filter(x=>x!==card)})}}/> {card}</label>)}</div></div></details>
+    </section>
+  </div>
+  </div>;
 }
 
 function SettlementPage({ orders, products, returnCases }) {
@@ -1789,27 +1939,15 @@ function SettlementPage({ orders, products, returnCases }) {
   const rows = orders.filter((o) => {
     const time = new Date(o.createdAt).getTime();
     return !Number.isFinite(time) || now - time <= range * 86400000;
-  }).map((order) => {
-    const product = products.find((p) => p.name === order.product);
-    const revenue = Number(order.saleAmount || 0) * Number(order.qty || 1);
-    const cost = Number(product?.cost || 0) * Number(order.qty || 1);
-    const shipping = Number(product?.shippingCost || 0);
-    const fee = revenue * (Number(product?.feeRate ?? 10) / 100);
-    const estimatedProfit = revenue - cost - shipping - fee;
-    const refundCase = returnCases.find((c) => c.orderId === order.id && c.processed && String(c.resolution || c.status).includes("환불"));
-    const refundLoss = refundCase ? cost + shipping : 0;
-    return { ...order, revenue, cost, shipping, fee, estimatedProfit, refundLoss, netAfterRefund: estimatedProfit - refundLoss };
-  });
-
-  const total = rows.reduce((acc, row) => {
-    acc.revenue += row.revenue; acc.cost += row.cost; acc.shipping += row.shipping; acc.fee += row.fee; acc.profit += row.estimatedProfit; acc.refundLoss += row.refundLoss; acc.net += row.netAfterRefund;
-    return acc;
-  }, { revenue: 0, cost: 0, shipping: 0, fee: 0, profit: 0, refundLoss: 0, net: 0 });
+  }).map(order=>estimateOrder(order,products,returnCases));
+  const total=settlementTotals(rows);
+  const display=key=>total ? money(total[key]) : "확인 필요";
 
   const exportSettlement = () => {
-    const ws = XLSX.utils.json_to_sheet(rows.map((r) => ({
-      주문번호: r.id, 날짜: r.date, 상품: r.product, 수량: r.qty, 매출: r.revenue, 상품원가: r.cost, 배송비: r.shipping,
-      수수료추정: Math.round(r.fee), 예상이익: Math.round(r.estimatedProfit), 환불손실추정: Math.round(r.refundLoss), 환불반영이익: Math.round(r.netAfterRefund),
+    const ws = XLSX.utils.json_to_sheet(rows.map(r=>({
+      주문번호:r.id, 날짜:r.date, 상품:r.product, 수량:r.qty, 검토:r.issue || "추정",
+      ...(r.issue ? {} : {환불전매출:r.revenue, 상품원가:r.cost, 배송비:r.shipping,
+        수수료추정:r.fee, 환불매출차감추정:r.refundLoss, 환불반영이익:r.netAfterRefund}),
     })));
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "정산분석"); XLSX.writeFile(wb, `SellerFlow_정산분석_${range}일.xlsx`);
   };
@@ -1818,14 +1956,14 @@ function SettlementPage({ orders, products, returnCases }) {
     <>
       <PageHead title="정산 분석" description="상품 원가·배송비·수수료율을 기준으로 주문별 예상 손익과 환불 손실을 확인합니다." actions={<><div className="tabs">{[7, 15, 30].map((n) => <button key={n} className={range === n ? "on" : ""} onClick={() => setRange(n)}>{n}일</button>)}</div><button className="secondary" onClick={exportSettlement}>Excel 내보내기</button></>} />
       <div className="cards cards6">
-        <MiniStat title="매출" value={money(total.revenue)} text />
-        <MiniStat title="상품 원가" value={money(total.cost)} text />
-        <MiniStat title="배송비" value={money(total.shipping)} text />
-        <MiniStat title="수수료 추정" value={money(Math.round(total.fee))} text />
-        <MiniStat title="환불 손실 추정" value={money(Math.round(total.refundLoss))} text />
-        <MiniStat title="예상 순이익" value={money(Math.round(total.net))} text />
+        <MiniStat title="환불 전 매출" value={display("revenue")} text />
+        <MiniStat title="상품 원가" value={display("cost")} text />
+        <MiniStat title="배송비" value={display("shipping")} text />
+        <MiniStat title="수수료 추정" value={display("fee")} text />
+        <MiniStat title="환불 매출 차감 추정" value={display("refundLoss")} text />
+        <MiniStat title="예상 순이익" value={display("net")} text />
       </div>
-      <div className="panel"><div className="panelHead"><div><h2>주문별 예상 손익</h2><p>원가가 등록되지 않은 상품은 원가 0원으로 계산되므로 상품 연결에서 입력 필요</p></div></div><div className="table"><table><thead><tr><th>주문번호</th><th>상품</th><th>매출</th><th>원가</th><th>배송비</th><th>수수료</th><th>환불손실</th><th>예상 순이익</th></tr></thead><tbody>{rows.length === 0 ? <tr><td colSpan="8">기간 내 주문이 없습니다.</td></tr> : rows.map((r) => <tr key={r.id}><td><b>{r.id}</b></td><td>{r.product}</td><td>{money(r.revenue)}</td><td>{money(r.cost)}</td><td>{money(r.shipping)}</td><td>{money(Math.round(r.fee))}</td><td>{money(Math.round(r.refundLoss))}</td><td className={r.netAfterRefund < 0 ? "dangerText" : "okText"}><b>{money(Math.round(r.netAfterRefund))}</b></td></tr>)}</tbody></table></div></div>
+      <div className="panel"><div className="panelHead"><div><h2>주문별 예상 손익</h2><p>완료된 환불 수량만큼 판매액을 차감합니다. 원가·배송비·기존 수수료는 유지하며 수수료 환급과 회수 비용은 미반영입니다. 확인할 주문이 있으면 합계를 보류합니다.</p></div></div><div className="table"><table><thead><tr><th>주문번호</th><th>상품</th><th>매출</th><th>원가</th><th>배송비</th><th>수수료</th><th>환불 차감</th><th>예상 순이익</th></tr></thead><tbody>{rows.length === 0 ? <tr><td colSpan="8">기간 내 주문이 없습니다.</td></tr> : rows.map((r) => r.issue ? <tr key={r.id}><td>{r.id}</td><td>{r.product}</td><td colSpan="6" className="dangerText">{r.issue}</td></tr> : <tr key={r.id}><td><b>{r.id}</b></td><td>{r.product}</td><td>{money(r.revenue)}</td><td>{money(r.cost)}</td><td>{money(r.shipping)}</td><td>{money(Math.round(r.fee))}</td><td>{money(Math.round(r.refundLoss))}</td><td className={r.netAfterRefund < 0 ? "dangerText" : "okText"}><b>{money(Math.round(r.netAfterRefund))}</b></td></tr>)}</tbody></table></div></div>
       <p className="securityNote">이 화면은 운영 의사결정용 예상치입니다. 실제 쿠팡 정산금·부가세·광고비·반품 회수비 등과 차이가 날 수 있습니다.</p>
     </>
   );
@@ -1833,12 +1971,21 @@ function SettlementPage({ orders, products, returnCases }) {
 
 function InsightsPage({ orders, products, suppliers, invoices, returnCases, inquiries }) {
   const [range,setRange]=useState(30); const now=Date.now(); const inRange=o=>{const t=new Date(o.createdAt||0).getTime();return !Number.isFinite(t)||now-t<=range*86400000}; const filtered=orders.filter(inRange);
-  const supplierRows=suppliers.map(s=>{const os=filtered.filter(o=>o.supplier===s.name);const inv=invoices.filter(r=>r.supplier===s.name);const bad=returnCases.filter(c=>c.supplier===s.name&&["품질문제","오배송","파손"].includes(c.reason));const replied=returnCases.filter(c=>c.supplier===s.name&&c.supplierReplyAt).map(c=>(new Date(c.supplierReplyAt)-new Date(c.createdAt))/3600000).filter(Number.isFinite);const avgReply=replied.length?Math.round(replied.reduce((a,b)=>a+b,0)/replied.length*10)/10:null;const revenue=os.reduce((a,o)=>a+Number(o.saleAmount||0)*Number(o.qty||1),0);const complete=inv.filter(r=>r.invoice).length;return {name:s.name,orders:os.length,revenue,invoiceRate:os.length?Math.round(complete/os.length*100):0,problems:bad.length,responseHours:Number(s.responseDeadlineHours||24),avgReply};}).sort((a,b)=>b.orders-a.orders);
+  const supplierRows=suppliers.map(s=>{const os=filtered.filter(o=>o.supplier===s.name);const orderIds=new Set(os.map(o=>o.id));const inv=invoices.filter(r=>r.supplier===s.name&&orderIds.has(r.id));const bad=returnCases.filter(c=>inRange(c)&&c.supplier===s.name&&["품질문제","오배송","파손"].includes(c.reason));const replied=returnCases.filter(c=>c.supplier===s.name&&c.supplierReplyAt).map(c=>(new Date(c.supplierReplyAt)-new Date(c.createdAt))/3600000).filter(Number.isFinite);const avgReply=replied.length?Math.round(replied.reduce((a,b)=>a+b,0)/replied.length*10)/10:null;const revenue=os.reduce((a,o)=>a+Number(o.saleAmount||0)*Number(o.qty||1),0);const complete=new Set(inv.filter(r=>r.carrier&&r.invoice).map(r=>r.id)).size;return {name:s.name,orders:os.length,revenue,invoiceRate:os.length?Math.round(complete/os.length*100):0,problems:bad.length,responseHours:Number(s.responseDeadlineHours||24),avgReply};}).sort((a,b)=>b.orders-a.orders);
   const productRows=products.map(p=>{const os=filtered.filter(o=>o.product===p.name);const revenue=os.reduce((a,o)=>a+Number(o.saleAmount||0)*Number(o.qty||1),0);const profit=os.reduce((a,o)=>a+productProfit(o,p),0);const cs=inquiries.filter(q=>q.product===p.name).length+returnCases.filter(c=>c.product===p.name).length;return {name:p.name,orders:os.length,revenue,profit,cs,margin:revenue?Math.round(profit/revenue*1000)/10:0};}).sort((a,b)=>b.revenue-a.revenue);
+  const observations = [
+    ...productRows.filter(row => row.orders > 0 && row.profit <= 0)
+      .map(row => ({name: row.name, reason: `등록 원가 기준 예상 기여가 ${money(Math.round(row.profit))}예요. 가격과 원가를 검토하세요.`})),
+    ...supplierRows.filter(row => row.orders > 0 && row.problems > 0)
+      .map(row => ({name: row.name, reason: `선택 기간 품질·오배송·파손 ${row.problems}건을 확인하세요.`})),
+  ];
   const current=filtered.reduce((a,o)=>a+Number(o.saleAmount||0)*Number(o.qty||1),0); const prevOrders=orders.filter(o=>{const t=new Date(o.createdAt||0).getTime();return Number.isFinite(t)&&now-t>range*86400000&&now-t<=range*2*86400000}); const previous=prevOrders.reduce((a,o)=>a+Number(o.saleAmount||0)*Number(o.qty||1),0); const change=previous?Math.round((current-previous)/previous*1000)/10:null;
   const exportSupplier=()=>{const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(supplierRows.map(r=>({도매처:r.name,주문:r.orders,매출:r.revenue,송장확보율:r.invoiceRate,품질오배송파손:r.problems}))),"도매처성과");XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(productRows.map(r=>({상품:r.name,주문:r.orders,매출:r.revenue,예상이익:Math.round(r.profit),이익률:r.margin,CS:r.cs}))),"상품성과");XLSX.writeFile(wb,`SellerFlow_성과_${range}일.xlsx`)};
   const exportTax=()=>{const rows=filtered.map(o=>{const p=products.find(x=>x.name===o.product);return {주문번호:o.id,일자:o.date,매출:Number(o.saleAmount||0)*Number(o.qty||1),매입원가:Number(p?.cost||0)*Number(o.qty||1),배송비:Number(p?.shippingCost||0),수수료추정:Math.round(Number(o.saleAmount||0)*Number(o.qty||1)*Number(p?.feeRate??10)/100),도매처:o.supplier}});const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),"세금정리용");XLSX.writeFile(wb,`SellerFlow_세금정리_${range}일.xlsx`)};
-  return <><PageHead title="성과 분석" description="도매처·상품별 성과, 기간 비교, 도매처 정산, 세금 정리용 데이터를 확인합니다." actions={<><div className="tabs">{[7,15,30,90].map(n=><button key={n} className={range===n?"on":""} onClick={()=>setRange(n)}>{n}일</button>)}</div><button className="secondary" onClick={exportSupplier}>성과 Excel</button><button className="secondary" onClick={exportTax}>세금 정리 Excel</button></>}/><div className="cards"><MiniStat title="이번 기간 매출" value={money(current)} text/><MiniStat title="이전 기간 매출" value={money(previous)} text/><MiniStat title="기간 증감" value={change===null?"비교자료 부족":`${change>0?"+":""}${change}%`} text/><MiniStat title="도매처 수" value={suppliers.length}/></div><div className="operationsGrid"><div className="panel"><div className="panelHead"><div><h2>도매처 성과 / 정산</h2><p>주문·매출·송장확보·품질 문제</p></div></div><div className="table"><table><thead><tr><th>도매처</th><th>주문</th><th>발주액 추정</th><th>매출</th><th>송장확보율</th><th>품질/오배송/파손</th><th>평균 회신</th></tr></thead><tbody>{supplierRows.map(r=>{const cost=filtered.filter(o=>o.supplier===r.name).reduce((a,o)=>{const p=products.find(x=>x.name===o.product);return a+Number(p?.cost||0)*Number(o.qty||1)},0);return <tr key={r.name}><td><b>{r.name}</b></td><td>{r.orders}</td><td>{money(cost)}</td><td>{money(r.revenue)}</td><td>{r.invoiceRate}%</td><td>{r.problems}건</td><td>{r.avgReply===null?"자료부족":`${r.avgReply}시간`}</td></tr>})}</tbody></table></div></div><div className="panel"><div className="panelHead"><div><h2>상품 성과</h2><p>겉매출이 아닌 예상이익·CS까지 함께 확인</p></div></div><div className="table"><table><thead><tr><th>상품</th><th>주문</th><th>매출</th><th>예상이익</th><th>이익률</th><th>CS</th></tr></thead><tbody>{productRows.map(r=><tr key={r.name}><td><b>{r.name}</b></td><td>{r.orders}</td><td>{money(r.revenue)}</td><td className={r.profit<0?"dangerText":"okText"}>{money(Math.round(r.profit))}</td><td>{r.margin}%</td><td>{r.cs}건</td></tr>)}</tbody></table></div></div></div><p className="securityNote">성과·정산·세금용 수치는 MVP 추정치입니다. 실제 쿠팡 정산/세무 신고 자료와 대조해야 합니다.</p></>;
+  return <><PageHead title="성과 분석" description="도매처·상품별 성과, 기간 비교, 도매처 정산, 세금 정리용 데이터를 확인합니다." actions={<><div className="tabs">{[7,15,30,90].map(n=><button key={n} className={range===n?"on":""} onClick={()=>setRange(n)}>{n}일</button>)}</div><button className="secondary" onClick={exportSupplier}>성과 Excel</button><button className="secondary" onClick={exportTax}>세금 정리 Excel</button></>}/>{observations.length > 0 && <section className="panel commerceStation">
+    <div className="panelHead"><h2>비용·품질 점검</h2></div>
+    <ul>{observations.slice(0, 8).map((row,index) => <li key={`${row.name}-${index}`}><b>{row.name}</b> · {row.reason}</li>)}</ul>
+  </section>}<div className="cards"><MiniStat title="이번 기간 매출" value={money(current)} text/><MiniStat title="이전 기간 매출" value={money(previous)} text/><MiniStat title="기간 증감" value={change===null?"비교자료 부족":`${change>0?"+":""}${change}%`} text/><MiniStat title="도매처 수" value={suppliers.length}/></div><div className="operationsGrid"><div className="panel"><div className="panelHead"><div><h2>도매처 성과 / 정산</h2><p>주문·매출·송장확보·품질 문제</p></div></div><div className="table"><table><thead><tr><th>도매처</th><th>주문</th><th>발주액 추정</th><th>매출</th><th>송장확보율</th><th>품질/오배송/파손</th><th>평균 회신</th></tr></thead><tbody>{supplierRows.map(r=>{const cost=filtered.filter(o=>o.supplier===r.name).reduce((a,o)=>{const p=products.find(x=>x.name===o.product);return a+Number(p?.cost||0)*Number(o.qty||1)},0);return <tr key={r.name}><td><b>{r.name}</b></td><td>{r.orders}</td><td>{money(cost)}</td><td>{money(r.revenue)}</td><td>{r.invoiceRate}%</td><td>{r.problems}건</td><td>{r.avgReply===null?"자료부족":`${r.avgReply}시간`}</td></tr>})}</tbody></table></div></div><div className="panel"><div className="panelHead"><div><h2>상품 성과</h2><p>겉매출이 아닌 예상이익·CS까지 함께 확인</p></div></div><div className="table"><table><thead><tr><th>상품</th><th>주문</th><th>매출</th><th>예상이익</th><th>이익률</th><th>CS</th></tr></thead><tbody>{productRows.map(r=><tr key={r.name}><td><b>{r.name}</b></td><td>{r.orders}</td><td>{money(r.revenue)}</td><td className={r.profit<0?"dangerText":"okText"}>{money(Math.round(r.profit))}</td><td>{r.margin}%</td><td>{r.cs}건</td></tr>)}</tbody></table></div></div></div><p className="securityNote">성과·정산·세금용 수치는 MVP 추정치입니다. 실제 쿠팡 정산/세무 신고 자료와 대조해야 합니다.</p></>;
 }
 
 function MarginPage() {
@@ -1873,23 +2020,36 @@ function LogTable({ rows }) {
 function PageHead({ title, description, actions }) {
   return <div className="head"><div><h1>{title}</h1><p>{description}</p></div>{actions && <div className="headActions">{actions}</div>}</div>;
 }
-function StatusCard({ count, title, description, onClick }) { return <div className="card clickable" onClick={onClick}><div className="cardTop"><span>처리 현황</span><i>→</i></div><strong>{count}<small>건</small></strong><b>{title}</b><p>{description}</p></div>; }
 function MiniStat({ title, value, text = false }) { return <div className="card miniStat"><span>{title}</span><strong className={text ? "textValue" : ""}>{value}{!text && <small>건</small>}</strong></div>; }
-function Tag({ children }) { return <span className="tag">{children}</span>; }
+function Tag({ children }) { return <span className="tag" key={typeof children === "string" ? children : undefined}>{children}</span>; }
 function EmptyLine({ text }) { return <div className="emptyLine">{text}</div>; }
 function Field({ label, children, wide = false }) { return <label className={wide ? "field wide" : "field"}><span>{label}</span>{children}</label>; }
 function Detail({ label, value }) { return <div><b>{label}</b><p>{value}</p></div>; }
 
 function SalesChart({ data }) {
-  const width = 1000, height = 280, left = 45, right = 20, top = 20, bottom = 40;
-  const maxOrders = Math.max(...data.map((d) => d.orderCount), 1);
-  const maxRevenue = Math.max(...data.map((d) => d.revenue), 1);
-  const x = (i) => left + i * ((width - left - right) / Math.max(data.length - 1, 1));
-  const orderY = (v) => top + (height - top - bottom) * (1 - v / maxOrders);
-  const revenueY = (v) => top + (height - top - bottom) * (1 - v / maxRevenue);
-  const orderPoints = data.map((d, i) => `${x(i)},${orderY(d.orderCount)}`).join(" ");
-  const revenuePoints = data.map((d, i) => `${x(i)},${revenueY(d.revenue)}`).join(" ");
-  return <div className="chartWrap"><svg viewBox={`0 0 ${width} ${height}`}>{[0,1,2,3,4].map((n) => { const y = top + n * ((height-top-bottom)/4); return <line key={n} x1={left} x2={width-right} y1={y} y2={y} className="grid" />; })}<polyline points={orderPoints} className="orderLine" /><polyline points={revenuePoints} className="revenueLine" />{data.map((d,i) => <React.Fragment key={d.date}><circle cx={x(i)} cy={orderY(d.orderCount)} r="4" className="orderPoint" /><circle cx={x(i)} cy={revenueY(d.revenue)} r="4" className="revenuePoint" />{(data.length <= 7 || i % (data.length === 15 ? 2 : 5) === 0 || i === data.length-1) && <text x={x(i)} y={height-13} textAnchor="middle">{d.date}</text>}</React.Fragment>)}</svg></div>;
+  const width = 350, height = 124, inset = 18, floor = 98;
+  const max = Math.max(1, ...data.map(day => day.revenue));
+  const points = data.map((day, index) => ({
+    ...day,
+    x: inset + index * (width - 2 * inset) / Math.max(1, data.length - 1),
+    y: floor - Math.max(0, day.revenue) / max * (floor - 12),
+  }));
+  const line = points.map((point, index) => {
+    if (index === 0) return `M${point.x} ${point.y}`;
+    const prev = points[index - 1], mid = (prev.x + point.x) / 2;
+    return `C${mid} ${prev.y} ${mid} ${point.y} ${point.x} ${point.y}`;
+  }).join(" ");
+  const area = `${line} L${points.at(-1).x} ${floor} H${inset} Z`;
+  return <svg className="overviewRevenue" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="일별 주문액 그래프">
+    <defs><linearGradient id="overview-revenue-fill" x2="0" y2="1"><stop stopColor="#8676ff" stopOpacity=".62" /><stop offset="1" stopColor="#4f54ff" stopOpacity=".04" /></linearGradient></defs>
+    {[18, 45, 72, floor].map(y => <line key={y} x1={inset} x2={width - inset} y1={y} y2={y} />)}
+    <path d={area} className="revenueArea" />
+    <path d={line} className="revenueStroke" />
+    {points.map((point, index) => <g key={point.date}>
+      <circle cx={point.x} cy={point.y} r={points.length > 15 ? 1.5 : 2.5}><title>{point.date} · {point.orderCount}건 · {money(point.revenue)}</title></circle>
+      {(index === 0 || index === Math.floor(points.length / 2) || index === points.length - 1) && <text x={point.x} y="117" textAnchor="middle">{point.date}</text>}
+    </g>)}
+  </svg>;
 }
 
 createRoot(document.getElementById("root")).render(<App />);
