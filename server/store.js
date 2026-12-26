@@ -21,8 +21,22 @@ export function createStore({ env = process.env, fetchImpl = fetch } = {}) {
   }
   return {
     rpc,
-    async load() { const r = await rpc("load"); if (r.exists) validateBackup(r.state); return r; },
-    save: (data, revision, owner = null) => rpc("save", { data, revision, owner }),
+    async load() {
+      const r = await rpc("load");
+      if (typeof r.exists !== "boolean" || !Number.isSafeInteger(r.revision) || r.revision < 0 ||
+          (r.exists ? !r.state : r.state !== null))
+        throw new AutomationError("DB_BAD_RESPONSE", "저장 데이터와 버전 확인이 필요합니다");
+      if (r.exists) validateBackup(r.state);
+      return r;
+    },
+    async save(data, revision, owner = null) {
+      if (!Number.isSafeInteger(revision) || revision < 0 || !Number.isSafeInteger(revision + 1))
+        throw new AutomationError("INVALID_REVISION", "저장 전 버전을 확인하세요");
+      const result = await rpc("save", { data, revision, owner });
+      if (result.revision !== revision + 1)
+        throw new AutomationError("DB_BAD_RESPONSE", "저장 결과가 불확실합니다. 서버 상태를 다시 확인하세요");
+      return result;
+    },
     jobs: async (pendingOnly = false) => { const data = await request("sellerflow_jobs?select=id,kind,status,payload,result,attempts,updated_at,created_at&" + (pendingOnly ? "status=eq.queued&order=created_at.asc&limit=100" : "order=created_at.desc&limit=50")); if (!Array.isArray(data)) throw new AutomationError("DB_BAD_RESPONSE", "작업 목록 형식 오류"); return data; }
   };
 }

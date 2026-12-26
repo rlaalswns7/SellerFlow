@@ -64,7 +64,7 @@ export function normalizeBox(box) {
 export function createWing({ env = process.env, fetchImpl = fetch, now = () => new Date() } = {}) {
   const vendor = String(env.COUPANG_VENDOR_ID || "");
   function path(version, suffix) { return `/v2/providers/openapi/apis/api/${version}/vendors/${encodeURIComponent(vendor)}/${suffix}`; }
-  async function request(method, resource, params = {}, body) {
+  async function request(method, resource, params = {}, body, expected="200") {
     if (!vendor || !env.COUPANG_ACCESS_KEY || !env.COUPANG_SECRET_KEY) throw new AutomationError("NOT_CONFIGURED", "쿠팡 서버 환경변수 미설정");
     const query = new URLSearchParams(Object.entries(params).filter(([,v]) => v !== undefined && v !== "")).toString();
     const date = now().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z").slice(2);
@@ -72,12 +72,12 @@ export function createWing({ env = process.env, fetchImpl = fetch, now = () => n
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 10000);
     try {
       const response = await fetchImpl(`https://api-gateway.coupang.com${resource}${query ? "?" + query : ""}`, {
-        method, signal: controller.signal, headers: { "Content-Type": "application/json;charset=UTF-8", Authorization: `CEA algorithm=HmacSHA256, access-key=${env.COUPANG_ACCESS_KEY}, signed-date=${date}, signature=${signature}` },
+        method, redirect:"error", signal: controller.signal, headers: { "Content-Type": "application/json;charset=UTF-8", Authorization: `CEA algorithm=HmacSHA256, access-key=${env.COUPANG_ACCESS_KEY}, signed-date=${date}, signature=${signature}` },
         ...(body ? { body: wingJson(body) } : {})
       });
       let data;
       try { data = parseLosslessJson(await response.text()); } catch { throw new AutomationError("BAD_RESPONSE", "쿠팡 응답 형식 오류", method !== "GET"); }
-      if (!response.ok || String(data.code) !== "200") throw new AutomationError(`WING_${response.status}`, "쿠팡 API 실패: " + String(data.message || response.status).slice(0, 200), method !== "GET" && response.status >= 500);
+      if (!response.ok || String(data.code) !== expected) throw new AutomationError(`WING_${response.status}`, "쿠팡 API 실패: " + String(data.message || response.status).slice(0, 200), method !== "GET" && response.status >= 500);
       return data;
     } catch (error) {
       if (error instanceof AutomationError) throw error;
@@ -91,12 +91,28 @@ export function createWing({ env = process.env, fetchImpl = fetch, now = () => n
     return row;
   }
   return {
+    async readInventory(value){
+      const id=wingInteger(value);
+      const {data}=await request("GET","/v2/providers/seller_api/apis/api/v1/marketplace/vendor-items/"+id+"/inventories",{},undefined,"SUCCESS");
+      if(!data || wingInteger(data.sellerItemId)!==id || !Number.isSafeInteger(data.amountInStock) ||
+        data.amountInStock<0 || typeof data.onSale!=="boolean")
+        throw new AutomationError("BAD_INVENTORY","옵션과 재고 응답을 확인하세요");
+      return {amountInStock:data.amountInStock,onSale:data.onSale};
+    },
+    async readSellerProduct(id){
+      const path="/v2/providers/seller_api/apis/api/v1/marketplace/seller-products/"+wingInteger(id);
+      const {data}=await request("GET",path,{},undefined,"SUCCESS");
+      if(data?.vendorId!==vendor||String(data?.sellerProductId)!==id)throw new AutomationError("PRODUCT_MISMATCH","판매자·상품 번호 확인");
+      return data.sellerProductName;
+    },
     async listOrders({ from, to, status = "ACCEPT" }) {
       let token = ""; const seen = new Set(), boxes = [];
       for (let page = 0; page < 100; page++) {
         const data = await request("GET", path("v5", "ordersheets"), { createdAtFrom: from + "+09:00", createdAtTo: to + "+09:00", status, maxPerPage: 50, nextToken: token });
         if (!Array.isArray(data.data)) throw new AutomationError("BAD_RESPONSE", "주문 목록 형식 오류");
         boxes.push(...data.data);
+        if(data.nextToken!=null && (typeof data.nextToken!=="string" || (data.nextToken && !data.nextToken.trim())))
+          throw new AutomationError("BAD_RESPONSE","주문 페이지 토큰 형식 오류");
         token = data.nextToken || "";
         if (!token) return boxes;
         if (seen.has(token)) throw new AutomationError("PAGING_LOOP", "쿠팡 페이지 토큰 반복");
