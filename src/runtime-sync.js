@@ -10,8 +10,24 @@ export async function startRuntimeSync() {
   const originalSet=Storage.prototype.setItem,originalRemove=Storage.prototype.removeItem;
   const snapshot=()=>{const d={version:7};for(const [key,local]of Object.entries(KEYS)){const raw=localStorage.getItem(PREFIX+local);d[key]=raw?JSON.parse(raw):(key==="settings"?{}:[]);}return d;};
   let revision=null,accepted="",saving=false,paused=true,suppress=false,timer,error="서버 연결 확인 중",health={runtimeEnabled:true};
+  let active=null,epoch=0,missingOrders=false;
+  const busy=()=>new Error("서버에 저장 중입니다");
+  function exclusive(kind,work){
+    if(active)throw busy();
+    const token=++epoch;
+    saving=true;
+    const promise=Promise.resolve().then(()=>work(token)).finally(()=>{
+      active=null;saving=false;notify();
+    });
+    active={kind,promise};
+    notify();
+    return promise;
+  }
+  function ensureCurrent(token){
+    if(token!==epoch)throw new Error(error||"동기화 상태가 변경됐습니다");
+  }
   const notify=()=>window.dispatchEvent(new CustomEvent("sellerflow-runtime-status"));
-  const bridge={enabled:true,getStatus:()=>({revision,paused,saving,error,health}),saveNow,restoreNow,run,check,syncNow};
+  const bridge={enabled:true,getStatus:()=>({revision,paused,saving,error,health,missingOrders}),saveNow,restoreNow,run,check,syncNow,inspect:async()=>{const r=await request("inspect-saved");if(r.scope!=="stored"||r.revision!==revision||active||paused)throw Error("서버 저장 상태와 버전을 확인하세요.");return r;}};
   window.SellerFlowRuntime=bridge;
   async function request(action,method="GET",body){
     const response=await fetch(`/api/automation?action=${action}`,{method,credentials:"same-origin",headers:{"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(70000)});
@@ -28,16 +44,32 @@ export async function startRuntimeSync() {
     const previous=snapshot();suppress=true;
     try{for(const [key,local]of Object.entries(KEYS))originalSet.call(localStorage,PREFIX+local,JSON.stringify(remote.state[key]??(key==="settings"?{}:[])));}
     catch(e){for(const [key,local]of Object.entries(KEYS))originalSet.call(localStorage,PREFIX+local,JSON.stringify(previous[key]));throw e;}
-    revision=remote.revision;accepted=fingerprint(snapshot());paused=false;error="";
+    missingOrders=false;revision=remote.revision;accepted=fingerprint(snapshot());paused=false;error="";
     window.dispatchEvent(new CustomEvent("sellerflow-server-state",{detail:remote.state}));
     // Effects produced by the remote state must not turn into an immediate overwrite.
     setTimeout(()=>{suppress=false;notify();},0);
   }
+  // A missing orders key does not prove this browser has no local edits.
+  function incomplete(){
+    if(!missingOrders && localStorage.getItem(PREFIX+"orders")!==null)return false;
+    if(!missingOrders&&accepted===""&&!Object.values(KEYS).some(k=>localStorage.getItem(PREFIX+k)!==null))return false;
+    missingOrders=true;paused=true;
+    error="주문 저장 자료가 누락되어 재고 동기화를 멈췄습니다. 현재 재고를 백업하고 최신 서버 데이터를 불러오세요.";
+    notify();
+    return true;
+  }
   async function check(){
+    if(active)return false;
+    const token=epoch;
     try{
-      health=await request("health");
+      if(incomplete())return false;
+      const status=await request("health");
+      if(token!==epoch)return false;
+      health=status;
       if(!health.runtimeEnabled){bridge.enabled=false;paused=true;error="서버 자동화 설정 전입니다";notify();return false;}
       const remote=await request("state");
+      if(token!==epoch)return false;
+      if(incomplete())return false;
       if(!remote.exists){revision=remote.revision;paused=true;error="초기 설정: 현재 데이터를 서버에 저장해주세요";notify();return false;}
       const local=snapshot(),hasLocal=localStorage.getItem(PREFIX+"orders")!==null;
       if(!hasLocal){adopt(remote);return true;}
@@ -49,29 +81,57 @@ export async function startRuntimeSync() {
         else adopt(remote);
       }
       notify();return !paused;
-    }catch(e){error=e.message;notify();return false;}
+    }catch(e){if(token===epoch){error=e.message;notify();}return false;}
   }
   async function saveNow({initialize=false}={}){
-    if(saving)throw new Error("서버에 저장 중입니다");
+    while(active){
+      if(initialize||active.kind!=="save")throw busy();
+      await active.promise;
+    }
+    if(incomplete())throw new Error(error);
     if(paused&&!initialize)throw new Error(error||"서버 동기화가 중지됐습니다");
-    if(initialize){const remote=await request("state");if(remote.exists&&!window.confirm("현재 브라우저 데이터로 서버 데이터를 교체할까요? 서버 변경 내용을 먼저 백업해주세요."))return false;revision=remote.revision;}
     const state=snapshot(),serialized=fingerprint(state);
-    if(serialized===accepted&&!paused)return true;
-    saving=true;notify();
-    try{const saved=await request("state","PUT",{data:state,revision});revision=saved.revision;accepted=serialized;paused=false;error="";return true;}
-    catch(e){paused=true;error=e.message;throw e;}
-    finally{saving=false;notify();}
+    if(!initialize && serialized===accepted)return true;
+    return exclusive(initialize?"initialize":"save",async token=>{
+      ensureCurrent(token);
+      let expected=revision;
+      if(initialize){
+        const remote=await request("state");
+        ensureCurrent(token);
+        if(remote.exists&&!window.confirm("현재 브라우저 데이터로 서버 데이터를 교체할까요? 서버 변경 내용을 먼저 백업해주세요."))return false;
+        expected=remote.revision;
+        if(incomplete())throw new Error(error);
+        if(fingerprint(snapshot())!==serialized)throw new Error("초기화 중 변경된 데이터를 확인해주세요");
+      }
+      try{
+        const saved=await request("state","PUT",{data:state,revision:expected});
+        ensureCurrent(token);
+        revision=saved.revision;accepted=serialized;paused=false;error="";return true;
+      }catch(e){if(token===epoch){paused=true;error=e.message;}throw e;}
+    });
   }
   async function restoreNow(){
+    if(active)throw busy();
     if(!window.confirm("현재 브라우저 데이터를 백업하고 최신 서버 데이터를 불러올까요?"))return false;
-    backupLocal();const remote=await request("state");if(!remote.exists)throw new Error("서버 데이터가 없습니다");adopt(remote);return true;
+    const before=fingerprint(snapshot());
+    backupLocal();
+    return exclusive("restore",async token=>{
+      const remote=await request("state");
+      ensureCurrent(token);
+      if(!remote.exists)throw new Error("서버 데이터가 없습니다");
+      if(before!==fingerprint(snapshot()))throw new Error("복원 중 변경된 데이터를 확인해주세요");
+      adopt(remote);return true;
+    });
   }
-  async function syncNow(){await saveNow();const result=await request("sync","POST",{});await check();return result;}
-  async function run(dryRun=true){await saveNow();const result=await request("run","POST",{dryRun});await check();return result;}
+  async function syncNow(){if(active)throw busy();await saveNow();const result=await request("sync","POST",{});
+    if(result.paused || !result.synced)throw Error(result.reason||"동기화가 보류됐습니다");
+    if(!await check() || !Number.isSafeInteger(result.revision) || revision < result.revision)throw Error("서버 수집 후 화면 갱신을 확인할 수 없습니다. 저장 상태를 확인하세요");
+    return result;}
+  async function run(dryRun=true){if(active)throw busy();await saveNow();const result=await request("run","POST",{dryRun});await check();return result;}
   function schedule(){if(paused||suppress)return;clearTimeout(timer);timer=setTimeout(()=>saveNow().catch(()=>{}),1200);}
   Storage.prototype.setItem=function(key,value){originalSet.call(this,key,value);if(this===localStorage&&Object.values(KEYS).some(k=>PREFIX+k===key))schedule();};
   Storage.prototype.removeItem=function(key){originalRemove.call(this,key);if(this===localStorage&&Object.values(KEYS).some(k=>PREFIX+k===key))schedule();};
-  window.addEventListener("storage",event=>{if(event.key?.startsWith(PREFIX)){paused=true;error="다른 탭에서 변경됐습니다. 백업 후 최신 상태를 불러오세요";notify();}});
+  window.addEventListener("storage",event=>{if(event.key===null||event.key?.startsWith(PREFIX)){epoch++;paused=true;error="다른 탭에서 변경됐습니다. 백업 후 최신 상태를 불러오세요";notify();}});
   setInterval(()=>{if(document.visibilityState!=="hidden")check();},10000);
   await check();return bridge;
 }

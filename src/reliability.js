@@ -162,3 +162,21 @@ export function validateBackup(data) {
   if (data.version !== undefined && (!Number.isInteger(Number(data.version)) || Number(data.version) < 1 || Number(data.version) > 7)) throw new Error("지원하지 않는 백업 버전");
   return data;
 }
+
+// Historical snapshots carry business data, never a grant to restart automation.
+export function localRecoverySettings(defaults, saved, current) {
+  const roles=["관리자","발주 담당","CS 담당","조회 전용"];
+  return {
+    ...defaults,...saved,
+    dataVersion:defaults.dataVersion,
+    currentRole:roles.includes(current?.currentRole)?current.currentRole:"조회 전용",
+    systemMode:"테스트",privacyMasking:true,
+    commerceApprovalRequired:true,
+    commerceApprovals:{products:[],suppliers:[],dailyCap:0},
+    serverAutomationEnabled:false,autoPurchaseDispatch:false,
+    serverSimpleRefund:false,autoShippingLookupReply:false,
+    scheduledResearchEnabled:false,scheduledCopyEnabled:false,autonomousDiscoveryEnabled:false,
+    autoRetentionCleanup:false,
+    purchaseDispatchEndpoint:current?.purchaseDispatchEndpoint || defaults.purchaseDispatchEndpoint,
+  };
+}
