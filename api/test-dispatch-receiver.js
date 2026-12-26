@@ -1,3 +1,4 @@
+import {blockHosted} from "../server/release-lock.js";
 import crypto from "node:crypto";
 
 function sameText(a, b) {
@@ -8,6 +9,7 @@ function sameText(a, b) {
 }
 
 export default async function handler(req, res) {
+  if(blockHosted(req,res,'test-dispatch-receiver'))return;
   if (req.method !== "POST") return res.status(405).json({ ok: false, message: "POST만 지원합니다." });
 
   const expected = process.env.SELLERFLOW_PURCHASE_WEBHOOK_TOKEN || "";

@@ -1,3 +1,4 @@
+import {blockHosted} from "../server/release-lock.js";
 import crypto from "node:crypto";
 import { requireAuth, sameOrigin } from "./_auth.js";
 
@@ -175,6 +176,7 @@ function normalizeOrders(data) {
 }
 
 export default async function handler(req, res) {
+  if(blockHosted(req,res,'coupang-orders'))return;
   if (req.method !== "GET") return res.status(405).json({ ok: false, code: "METHOD_NOT_ALLOWED", message: "GET만 지원합니다." });
   if (!sameOrigin(req)) return res.status(403).json({ ok: false, code: "BAD_ORIGIN", message: "허용되지 않은 요청 출처입니다." });
   if (!requireAuth(req, res)) return;
