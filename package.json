@@ -8,11 +8,15 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test tests/*.test.mjs",
-    "test:browser": "node tests-browser/smoke.mjs",
-    "verify": "npm test && npm run build"
+    "check:db": "node --test tests/db-check.test.mjs",
+    "check:config": "node scripts/preflight.mjs",
+    "test:browser": "node tests-browser/smoke.mjs && node tests-browser/stock38.mjs && node tests-browser/field-home.mjs",
+    "verify": "npm test && npm run build",
+    "verify:all": "npm run verify && npm run test:browser"
   },
   "dependencies": {
     "@vitejs/plugin-react": "latest",
+    "bcryptjs": "^3.0.3",
     "jszip": "^3.10.1",
     "react": "latest",
     "react-dom": "latest",
