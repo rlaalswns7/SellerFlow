@@ -3,6 +3,28 @@ import {requireAuth,sameOrigin} from "./_auth.js";
 import {createWing,kstDate,normalizeBox} from "../server/wing.js";
 import {readiness} from "./coupang-health.js";
 
+// Fail closed on ambiguous flags or monetary values before normalizing a preview.
+function natural(v){
+  return (typeof v==="number"||typeof v==="string") && /^(0|[1-9]\d*)$/.test(String(v)) && Number.isSafeInteger(Number(v));
+}
+function validatePreview(box){
+  for(const flag of ["splitShipping","preSplitShipped"]){
+    if(flag in box && box[flag]!==false)throw new Error("REVIEW");
+  }
+  for(const item of box.orderItems){
+    if(!natural(item.shippingCount)||Number(item.shippingCount)<1 ||
+       typeof item.sellerProductName!=="string" ||
+       ("canceled" in item && item.canceled!==false))throw new Error("REVIEW");
+    for(const k of ["holdCountForCancel","cancelCount"]){
+      if(k in item && (!natural(item[k])||Number(item[k])!==0))throw new Error("REVIEW");
+    }
+    const amount=item.salesPrice===undefined?item.orderPrice:item.salesPrice;
+    if(amount && typeof amount==="object"){
+      if(!natural(amount.units)||("nanos" in amount && ![0,"0"].includes(amount.nanos))||
+        ("currencyCode" in amount && amount.currencyCode!=="KRW"))throw new Error("REVIEW");
+    }else if(!natural(amount))throw new Error("REVIEW");
+  }
+}
 export async function readOrders(wing,query={},now=new Date()){
   const today=kstDate(now);
   const from=query.createdAtFrom??kstDate(new Date(now.getTime()-2*86400000));
@@ -17,11 +39,13 @@ export async function readOrders(wing,query={},now=new Date()){
   const orders=[];
   for(const box of boxes){
     if(box.status!==status || seen.has(String(box.shipmentBoxId)))throw new Error("CONFLICT");
+    validatePreview(box);
     seen.add(String(box.shipmentBoxId));
     for(const row of normalizeBox(box)){
       if(!row.product.trim()||row.cancelHold||row.splitShipping||row.remoteInvoice||
         !Number.isFinite(Date.parse(row.createdAt)))throw new Error("REVIEW");
       const {id,product,option,qty,saleAmount,channelStatus}=row;
+      if(!Number.isSafeInteger(saleAmount*qty)||!Number.isSafeInteger(saleAmount))throw new Error("REVIEW");
       orders.push({id,product,option,qty,saleAmount,channelStatus});
     }
   }

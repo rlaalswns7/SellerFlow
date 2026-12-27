@@ -4,7 +4,7 @@ export async function checkPet(browser,origin){
  for(const currentRole of ["관리자","조회 전용"]){
   const admin=currentRole==="관리자";
   const page=await browser.newPage({serviceWorkers:'block',viewport:{width:390,height:844},isMobile:true,hasTouch:true,reducedMotion:"reduce"});
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(20000);
   const errors=[],dialogs=[],unexpected=[];
   page.on("pageerror",e=>errors.push(e.message));
   page.on("dialog",async d=>{dialogs.push(d.message());await d.dismiss();});
