@@ -1020,7 +1020,6 @@ const csPurchaseBlocks = csBlockedIds;
 
 function OrderPage({ orders, setOrders, products, setProducts, suppliers, invoices, purchaseBatches, globalSearch, orderFilter, openPage, pushActivity, pushNotification, settings, setSettings, inquiries, returnCases }) {
   const csBlocked = csPurchaseBlocks(returnCases);
-  const [syncingCoupang, setSyncingCoupang] = useState(false);
   const [search,setSearch]=useState(""); const [selectedOrderId,setSelectedOrderId]=useState(null); const [selected,setSelected]=useState([]); const [preset,setPreset]=useState(orderFilter||"all");
   const [savedFilters,setSavedFilters]=usePersistentState("saved_order_filters",[{id:"F1",name:"미연결",preset:"unlinked"},{id:"F2",name:"오늘 발주",preset:"waiting"},{id:"F3",name:"보류",preset:"hold"},{id:"F4",name:"즐겨찾기",preset:"favorite"}]);
   const q=(search||globalSearch).trim().toLowerCase();
@@ -1031,62 +1030,13 @@ function OrderPage({ orders, setOrders, products, setProducts, suppliers, invoic
   const bulkSupplier=()=>{ if(!selected.length)return alert("주문 선택 필요"); if(orders.some(o=>selected.includes(o.id)&&(o.purchaseBatchId||o.purchaseStatus==="발주완료")))return alert("발주 이후 도매처는 변경할 수 없습니다. 기존 발주를 먼저 확인하세요."); const name=prompt(`도매처명 입력\n${suppliers.filter(s=>s.active).map(s=>s.name).join(", ")}`); if(!name)return; if(!suppliers.some(s=>s.name===name&&s.active))return alert("사용 가능한 도매처가 아닙니다."); if(!confirm(`${selected.length}건의 주문 도매처를 ${name}(으)로 변경할까요?`))return; setOrders(p=>p.map(o=>selected.includes(o.id)?{...o,supplierOverride:name}:o)); pushActivity("대량 도매처 변경",`${selected.length}건 → ${name}`); setSelected([]); };
   const importDemoOrder=()=>{ if(settings.systemMode!=="테스트")return; const active=products.filter(p=>p.active!==false&&!p.stockout); if(!active.length)return alert("자동화 사용 상품 없음"); const product=active[Math.floor(Math.random()*active.length)]; const n=Math.max(10000,...orders.map(o=>Number(String(o.id).replace(/\D/g,""))||0))+1; const id=`C${n}`; const supplier=product.supplier||"미연결"; const order={id,date:new Date().toLocaleDateString("ko-KR",{month:"2-digit",day:"2-digit"}).replace(/\.\s?/g,"/").replace(/\/$/,""),createdAt:nowIso(),source:"demo",customer:"데모고객",phone:"010-1234-0000",address:"경남 창원시 데모로 1",product:product.name,option:product.option,qty:1,saleAmount:product.price,supplier,purchaseStatus:supplier==="미연결"?"도매처 연결 필요":"발주대기",invoiceStatus:"송장대기",marketing:false,channelStatus:"결제완료",favorite:false,hold:false}; setOrders(p=>[order,...p]); pushActivity("주문 가져오기",`${id} 1건 추가(데모)`); pushNotification("주문 가져오기 완료",`${id} 주문을 가져왔습니다.`,"주문내역"); };
   const updateOrder=(id,patch,label="주문 수정")=>{if(patch.supplierOverride && orders.some(o=>o.id===id&&(o.purchaseBatchId||o.purchaseStatus==="발주완료")))return alert("발주 이후 도매처는 변경할 수 없습니다. 기존 발주를 먼저 확인하세요.");setOrders(p=>p.map(o=>o.id===id?{...o,...patch}:o));pushActivity(label,`${id} 수정`);};
-  const dateParam=(offsetDays=0)=>{const d=new Date();d.setDate(d.getDate()+offsetDays);const local=new Date(d.getTime()-d.getTimezoneOffset()*60000);return local.toISOString().slice(0,10)};
-  const syncCoupangNow=async()=>{
-    if(syncingCoupang)return;
-    if(window.SellerFlowRuntime?.enabled){
-      setSyncingCoupang(true);
-      try{await window.SellerFlowRuntime.syncNow();alert("서버에서 실제 주문·문의·반품을 수집했습니다.");}catch(e){alert(e.message);}finally{setSyncingCoupang(false);}
-      return;
-    }
-    setSyncingCoupang(true);
-    try{
-      const health=await getCoupangHealth();
-      if(!health.configured){
-        setSettings(prev=>({...prev,wingStatus:"미연결 · 테스트 모드",apiSuccessRate:0}));
-        alert("쿠팡 Open API 키가 설정되지 않았습니다.\n\n현재는 데모 주문으로만 기능을 테스트할 수 있습니다. 실제 주문 동기화는 쿠팡윙 API 이용 권한과 서버 환경변수 설정 후 사용할 수 있습니다.");
-        return;
-      }
-      const result=await fetchCoupangOrders({createdAtFrom:dateParam(-3),createdAtTo:dateParam(0),maxPerPage:100});
-      const imported=result.orders||[];
-      const keyOf=o=>`${o.coupangOrderId||o.id}|${o.coupangVendorItemId||o.product||""}|${o.shipmentBoxId||""}`;
-      const existingKeys = new Set(orders.map(keyOf));
-      const added = imported.filter(row => !existingKeys.has(keyOf(row))).length;
-      const updated = imported.length - added;
-      const unresolved = imported.filter(row => !products.some(p => p.name === row.product || p.vendorProductName === row.product)).length;
-      setOrders(prev=>{
-        const next=[...prev];
-
-        const index=new Map(next.map((o,i)=>[keyOf(o),i]));
-        imported.forEach(row=>{
-          const product=products.find(p=>p.name===row.product)||products.find(p=>p.vendorProductName&&p.vendorProductName===row.product);
-          const supplier=product?.supplier||row.supplier||"미연결";
-          const normalized={...row,supplier,purchaseStatus:supplier==="미연결"?"도매처 연결 필요":product?.active===false||product?.stockout?"자동화 중지":"발주대기"};
-
-          const key=keyOf(normalized);
-          const idx=index.get(key);
-          if(idx===undefined){next.push(normalized);index.set(key,next.length-1);}
-          else{next[idx]=mergeSyncedOrder(next[idx],normalized);}
-        });
-        return next;
-      });
-      const syncedAt=result.fetchedAt||nowIso();
-      setSettings(prev=>({...prev,wingStatus:"쿠팡 주문 API 연결됨",apiLastSyncAt:syncedAt,apiSuccessRate:100,apiOutage:false}));
-      pushActivity("쿠팡 주문 동기화",`최근 3일 · 신규 ${added}건 / 갱신 ${updated}건`);
-      pushNotification("쿠팡 주문 동기화 완료",`신규 ${added}건 · 갱신 ${updated}건${unresolved?` · 상품 미매칭 ${unresolved}건`:""}`,"주문내역",unresolved?"warning":"info");
-      alert(`쿠팡 주문 동기화 완료\n\n신규 ${added}건\n갱신 ${updated}건${unresolved?`\n상품 미매칭 ${unresolved}건`:""}`);
-    }catch(error){
-      setSettings(prev=>({...prev,wingStatus:"쿠팡 API 연결 실패",apiOutage:false,apiSuccessRate:0}));
-      pushNotification("쿠팡 주문 동기화 실패",error?.message||"쿠팡 주문을 가져오지 못했습니다.","주문내역","danger");
-      alert(error?.message||"쿠팡 주문 동기화에 실패했습니다.");
-    }finally{setSyncingCoupang(false);}
-  };
   const saveFilter=()=>{const name=prompt("필터 이름",search||"내 필터");if(!name)return;setSavedFilters(p=>[...p,{id:uid("FILTER"),name,preset,search}].slice(-12));};
   const chosenProduct=selectedOrder?products.find(p=>p.name===selectedOrder.product):null; const chosenSupplier=selectedOrder?suppliers.find(s=>s.name===selectedOrder.supplier):null; const chosenInvoice=selectedOrder?invoices.find(r=>r.id===selectedOrder.id):null; const risks=selectedOrder?orderRiskReasons(selectedOrder,products,suppliers,invoices):[];
   const timeline=selectedOrder?[{time:selectedOrder.createdAt,label:"주문 수집"},selectedOrder.purchaseBatchId&&{time:purchaseBatches.find(b=>b.id===selectedOrder.purchaseBatchId)?.createdAt,label:"발주 완료"},chosenInvoice&&{time:chosenInvoice.updatedAt,label:`운송장 ${chosenInvoice.status}`},...inquiries.filter(q=>q.orderId===selectedOrder.id).map(q=>({time:q.createdAt,label:`문의 ${q.status}`})),...returnCases.filter(c=>c.orderId===selectedOrder.id).map(c=>({time:c.createdAt,label:`${c.caseType} ${c.status}`}))].filter(Boolean).sort((a,b)=>new Date(a.time)-new Date(b.time)):[];
   const expectedShip=selectedOrder&&chosenSupplier?plusSupplierDays(selectedOrder.createdAt,chosenSupplier.shipLeadDays||1,chosenSupplier.holidays):"-"; const expectedDelivery=selectedOrder&&chosenSupplier?plusSupplierDays(selectedOrder.createdAt,(chosenSupplier.shipLeadDays||1)+(chosenSupplier.deliveryLeadDays||2),chosenSupplier.holidays):"-";
   return <>
-    <PageHead title="주문내역" description="실제 API 연결 전에는 데모 주문으로 수집·매칭·발주 흐름을 점검합니다." actions={<><button className="secondary" onClick={syncCoupangNow} disabled={syncingCoupang}>{syncingCoupang?"쿠팡 주문 가져오는 중…":"실제 쿠팡 주문 동기화(API 키 필요)"}</button><button className="secondary" disabled={settings.systemMode!=="테스트"} onClick={importDemoOrder}>주문 가져오기(데모)</button><button className="primary" onClick={()=>openPage("발주 관리")}>발주 관리</button></>}/>
+    <PageHead title="주문내역" description="실제 API 연결 전에는 데모 주문으로 수집·매칭·발주 흐름을 점검합니다." actions={<><button className="secondary" disabled={settings.systemMode!=="테스트"} onClick={importDemoOrder}>주문 가져오기(데모)</button><button className="primary" onClick={()=>openPage("발주 관리")}>발주 관리</button></>}/>
+    <CoupangPreview/>
     {Array.isArray(settings.coupangInventory?.rows)&&<details className="panel"><summary>쿠팡 옵션 재고 · 마지막 수동 조회 {settings.coupangInventory.checkedAt}</summary>
       <p>공급처 출고 가능 수량은 별도 확인하세요. 미연결 {settings.coupangInventory.unlinked}건 · ID 오류 {settings.coupangInventory.invalid}건</p>
       {settings.coupangInventory.rows.map(r=><p key={r.id}>옵션 {r.id} · {r.status} · 잔여 {r.amountInStock??"미확인"}</p>)}
@@ -1895,10 +1845,45 @@ function CSPage({ settings, orders, suppliers, invoices, inquiries, setInquiries
   );
 }
 
+function CoupangPreview(){
+  const [report,setReport]=useState(null);
+  const [busy,setBusy]=useState(false);
+  const [status,choose]=useState("ACCEPT");
+  const pending=useRef(false);
+  async function check(read=false){
+    if(pending.current)return;
+    pending.current=true;setBusy(true);setReport(null);
+    try{
+      const info=await getCoupangHealth();
+      const issues=[info.missing?.length?"미설정 · "+info.missing.join(", "):"",
+        info.invalid?.length?"형식 또는 공개 변수 확인 · "+info.invalid.join(", "):""].filter(Boolean);
+      if(!info.canRead || !read){
+        setReport({text:issues.join(" / ")||(info.canRead?"설정 확인 완료 · 실제 인증은 조회 시 확인합니다.":"주문 조회 잠금 · 서버 승인 전에는 연결하지 않습니다."),ready:info.canRead===true});
+        return;
+      }
+      const data=await fetchCoupangOrders({status});
+      setReport({ready:true,text:data.from+" ~ "+data.to+" (한국시간) · 배송 묶음 "+data.boxCount+"건 · 주문 항목 "+data.orders.length+"건",rows:data.orders});
+    }catch(e){setReport({text:e.code==="AUTH_REQUIRED"?"설정에서 관리자 인증 후 다시 확인하세요.":e.message});}
+    finally{pending.current=false;setBusy(false);}
+  }
+  return <section className="wingPreview">
+    <div><b>쿠팡 주문 미리보기</b><p>최근 3일 · 수취인 정보 제외 · 주문 목록에 저장하지 않습니다.</p></div>
+    <div className="wingActions">
+      <button className="secondary" disabled={busy} onClick={()=>check()}>쿠팡 API 설정 확인</button>
+      <select aria-label="조회할 쿠팡 주문 상태" disabled={busy} value={status} onChange={e=>{choose(e.target.value);setReport(r=>r?.ready?{ready:true,text:"상태가 바뀌었습니다. 다시 조회하세요."}:r)}}>
+        <option value="ACCEPT">결제완료</option><option value="INSTRUCT">상품준비중</option>
+      </select>
+      <button className="primary" disabled={busy||!report?.ready} onClick={()=>check(true)}>읽기 전용 조회</button>
+    </div>
+    <p role="status">{busy?"확인 중…":report?.text||"설정 확인은 쿠팡에 접속하지 않습니다."}</p>
+    {report?.rows?.length>0&&<div style={{overflowX:"auto"}}><table><thead><tr><th>상품</th><th>옵션</th><th>수량</th><th>단가</th></tr></thead>
+      <tbody>{report.rows.map(o=><tr key={o.id}><td>{o.product}</td><td>{o.option}</td><td>{o.qty}</td><td>{o.saleAmount.toLocaleString()}원</td></tr>)}</tbody></table></div>}
+  </section>;
+}
+
 function SettingsPage({ settings,setSettings,orders,products,suppliers,invoices,purchaseBatches,purchaseDispatches,setPurchaseDispatches,inquiries,returnCases,csLogs,invoiceLogs,activityLogs,notifications,marketingLogs,setOrders,setProducts,setSuppliers,setInvoices,setPurchaseBatches,setInquiries,setReturnCases,setCsLogs,setInvoiceLogs,setActivityLogs,setNotifications,setMarketingLogs,pushNotification,autoBackups,setAutoBackups,undoStack,undoLast }) {
   const restoreRef=useRef(null); const requestNotifications=async()=>{if(!("Notification" in window))return alert("알림 미지원");const permission=await Notification.requestPermission();setSettings(p=>({...p,browserNotifications:permission==="granted"}));};
   const testDispatchServer=async()=>{try{const r=await fetch("/api/dispatch-health",{credentials:"same-origin"});const d=await r.json();const lines=[d.configured?"✓ 전송 Webhook 설정됨":"✕ 전송 Webhook 미설정",d.authConfigured?"✓ 관리자 잠금 설정됨":"✕ 관리자 잠금 미설정",d.webhookTokenConfigured?"✓ Webhook 토큰 설정됨":"✕ Webhook 토큰 미설정",d.secure?"\n보안 준비 완료":"\nVercel 환경변수 추가 설정 필요"];alert(lines.join("\n"))}catch{alert("자동전송 서버에 연결할 수 없습니다.")}};
-  const testCoupangAPI=async()=>{try{const d=await getCoupangHealth();setSettings(p=>({...p,wingStatus:d.configured?"쿠팡 API 키 설정됨":"쿠팡 API 환경변수 미설정"}));alert(d.configured?"쿠팡 API 서버 설정 확인 완료\n\n키는 서버에만 저장됩니다.\n다음 단계는 주문내역에서 실제 주문 동기화를 실행하는 것입니다.":"쿠팡 API 환경변수가 아직 없습니다.\n\nVercel 환경변수에 COUPANG_VENDOR_ID / COUPANG_ACCESS_KEY / COUPANG_SECRET_KEY를 설정하세요.")}catch{alert("쿠팡 API 상태 확인에 실패했습니다. 관리자 잠금과 배포 상태를 확인하세요.")}};
   const unlockDispatchNow=async()=>{const ok=await unlockDispatch();if(ok)alert("자동전송 잠금 해제 완료 · 12시간 유지됩니다.")};
   const lockDispatchNow=async()=>{try{await fetch("/api/auth-logout",{method:"POST",credentials:"same-origin"});alert("자동전송 잠금을 다시 걸었습니다.")}catch{alert("잠금 처리 실패")}};
   const payload=()=>({version:DATA_VERSION,exportedAt:nowIso(),orders,products,suppliers,invoices,purchaseBatches,purchaseDispatches,inquiries,returnCases,csLogs,invoiceLogs,activityLogs,notifications,marketingLogs,settings});
@@ -1920,7 +1905,7 @@ function SettingsPage({ settings,setSettings,orders,products,suppliers,invoices,
   <div className="settingsGroups">
     <section aria-label="운영과 연결"><h2>운영과 연결</h2>
   <details className="panel settingsGroup"><summary>운영 모드 / 권한</summary><div className="settingsGroupBody"><div className="formGrid"><Field label="현재 역할"><select value={settings.currentRole} onChange={e=>setSettings({...settings,currentRole:e.target.value})}><option>관리자</option><option>발주 담당</option><option>CS 담당</option><option>조회 전용</option></select></Field><Field label="시스템 모드"><select value={settings.systemMode} onChange={e=>setSettings({...settings,systemMode:e.target.value})}><option>테스트</option><option>실운영 준비</option><option>실운영</option></select></Field><Field label="화면 테마"><select value={settings.theme || "system"} onChange={e=>setSettings({...settings,theme:e.target.value})}><option value="system">시스템 설정</option><option value="light">일반 모드</option><option value="dark">다크</option></select></Field><Field label="API 상태"><input readOnly value={settings.apiOutage?"장애모드":settings.wingStatus||"미연결"}/></Field><Field label="마지막 동기화"><input readOnly value={settings.apiLastSyncAt?new Date(settings.apiLastSyncAt).toLocaleString("ko-KR"):"아직 없음"}/></Field><Field label="API 성공률"><input readOnly value={`${Number(settings.apiSuccessRate||0)}%`}/></Field><Field label="자동 재시도 횟수"><input type="number" min="0" max="5" value={settings.retryLimit} onChange={e=>setSettings({...settings,retryLimit:Number(e.target.value)})}/></Field><Field label="고가 주문 확인 기준"><input type="number" value={settings.highValueThreshold} onChange={e=>setSettings({...settings,highValueThreshold:Number(e.target.value)})}/></Field><Field label="다량 주문 확인 기준"><input type="number" value={settings.bulkQtyThreshold} onChange={e=>setSettings({...settings,bulkQtyThreshold:Number(e.target.value)})}/></Field><Field label="발주 자동전송"><select value={settings.autoPurchaseDispatch?"켜기":"끄기"} onChange={e=>setSettings({...settings,autoPurchaseDispatch:e.target.value==="켜기"})}><option>켜기</option><option>끄기</option></select></Field><Field label="자동전송 재시도"><input type="number" min="1" max="5" value={settings.purchaseDispatchRetryLimit||3} onChange={e=>setSettings({...settings,purchaseDispatchRetryLimit:Number(e.target.value)})}/></Field><Field label="전송 API 경로"><input value={settings.purchaseDispatchEndpoint||"/api/purchase-dispatch"} onChange={e=>setSettings({...settings,purchaseDispatchEndpoint:e.target.value})}/></Field></div><div className="formActions left"><button className={settings.apiOutage?"dangerButton":"secondary"} onClick={()=>setSettings({...settings,apiOutage:!settings.apiOutage})}>{settings.apiOutage?"API 장애모드 해제":"API 장애모드 켜기"}</button><button className="secondary" onClick={()=>setSettings({...settings,apiLastSyncAt:nowIso(),apiSuccessRate:100,wingStatus:"연결 테스트 통과(데모)"})}>API 상태 테스트(데모)</button><button className="secondary" onClick={testDispatchServer}>발주 자동전송 서버 테스트</button><button className="secondary" onClick={unlockDispatchNow}>자동전송 잠금 해제</button><button className="secondary" onClick={lockDispatchNow}>자동전송 잠금</button></div><p className="securityNote">자동전송은 서버의 관리자 비밀번호 세션으로 보호됩니다. 비밀번호와 API Secret은 브라우저 저장소에 저장하지 않습니다. 쿠팡 주문 조회 API는 연결 준비가 되어 있으며, 실제 송장·승인 답변·입고완료 단순변심 환불은 서버 자동화에서 처리합니다. 실제 계정 연동 검증 후 사용하세요.</p></div></details>
-<details className="panel settingsGroup"><summary>쿠팡 Open API</summary><div className="settingsGroupBody"><div className="formGrid"><Field label="Vendor ID(표시용)"><input value={settings.vendorId||""} onChange={e=>setSettings({...settings,vendorId:e.target.value})} placeholder="A00..."/></Field><Field label="키 저장 위치"><input readOnly value="서버 환경변수(Vercel)"/></Field><Field label="연결 모드"><input readOnly value="주문 조회(읽기 전용)"/></Field></div><div className="formActions left"><button className="secondary" onClick={testCoupangAPI}>쿠팡 API 설정 확인</button><button className="secondary" onClick={()=>setSettings({...settings,systemMode:"테스트"})}>테스트 모드 유지</button></div><p className="securityNote">Access Key와 Secret Key는 이 화면이나 브라우저 저장소에 넣지 않습니다. 현재는 API 키가 없으면 테스트 모드로 동작합니다. 실제 주문 조회부터 검증한 뒤 송장 등록·CS 답변·반품 승인 같은 쓰기 작업은 별도 승인과 테스트를 거쳐 연결해야 합니다.</p></div></details>
+<details className="panel settingsGroup"><summary>쿠팡 Open API</summary><div className="settingsGroupBody"><p>WING 업체코드, Access Key, Secret Key는 Vercel 서버 환경변수에만 설정하세요. 키를 채팅에 보내지 마세요.</p><CoupangPreview/></div></details>
   <details className="panel settingsGroup"><summary>보내는 사람</summary><div className="settingsGroupBody"><div className="formGrid"><Field label="이름"><input value={settings.senderName} onChange={e=>setSettings({...settings,senderName:e.target.value})}/></Field><Field label="전화번호"><input value={settings.senderPhone} onChange={e=>setSettings({...settings,senderPhone:e.target.value})}/></Field><Field label="주소"><input value={settings.senderAddress} onChange={e=>setSettings({...settings,senderAddress:e.target.value})}/></Field></div></div></details>
     </section>
     <section aria-label="데이터와 화면"><h2>데이터와 화면</h2>

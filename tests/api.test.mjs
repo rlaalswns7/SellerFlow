@@ -30,7 +30,7 @@ test('state write valid backup succeeds',async()=>{globalThis.fetch=async()=>ups
 for(const data of ['HTML',{}, {ok:false}, {ok:true,orders:{}}, {ok:true,orders:[{}]}])test(`client rejects invalid order response ${JSON.stringify(data)}`,async()=>{globalThis.fetch=async()=>upstream(data);await assert.rejects(()=>fetchCoupangOrders());});
 test('client accepts valid empty order list',async()=>{globalThis.fetch=async()=>upstream({ok:true,orders:[]});assert.deepEqual((await fetchCoupangOrders()).orders,[]);});
 test('client health rejects HTML rather than reporting configured',async()=>{globalThis.fetch=async()=>upstream('HTML');await assert.rejects(()=>getCoupangHealth());});
-for(const data of ['bad json',{}, {data:[],nextToken:'more'}])test(`order server does not treat malformed/partial result as complete ${JSON.stringify(data)}`,async()=>{globalThis.fetch=async()=>upstream(data);const r=res();await ordersApi({...req(null,'GET'),query:{}},r);assert.equal(r.statusCode,502);});
+for(const data of ['bad json',{}, {data:[],nextToken:'more'}])test(`order server does not treat malformed/partial result as complete ${JSON.stringify(data)}`,async()=>{globalThis.fetch=async()=>upstream(data);const r=res();process.env.SELLERFLOW_COUPANG_READ_APPROVED='true';await ordersApi({...req(null,'GET'),query:{}},r);assert.equal(r.statusCode,502);});
 function syncHarness(){class Storage {constructor(){this.values=new Map();}getItem(k){return this.values.get(k)??null;}setItem(k,v){this.values.set(k,String(v));}removeItem(k){this.values.delete(k);}}const localStorage=new Storage();localStorage.setItem('sellerflow_v2_orders',JSON.stringify(backup.orders));localStorage.setItem('sellerflow_v2_products',JSON.stringify(backup.products));localStorage.setItem('sellerflow_v2_suppliers',JSON.stringify(backup.suppliers));let puts=0,release;const timers=[];const ctx={Storage,localStorage,console,document:{visibilityState:'visible'},window:{prompt:()=>null,confirm:()=>true,location:{reload(){}}},setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout:()=>{},setInterval:()=>0,fetch:async(_,opts)=>{if(opts.method==='PUT'){puts++;return new Promise(r=>release=()=>r(upstream({ok:true})));}return upstream({ok:true,exists:false});}};vm.createContext(ctx);vm.runInContext(fs.readFileSync(new URL('../server-sync.js',import.meta.url),'utf8'),ctx);return{ctx,localStorage,get puts(){return puts;},release:()=>release()};}
 test('server backup prevents overlapping saves and skips unchanged snapshots',async()=>{const h=syncHarness();const one=h.ctx.window.SellerFlowServerSync.saveNow();await h.ctx.window.SellerFlowServerSync.saveNow();assert.equal(h.puts,1);h.release();await one;await h.ctx.window.SellerFlowServerSync.saveNow();assert.equal(h.puts,1);});
 
@@ -39,4 +39,47 @@ test("legacy dispatch defaults to disabled even with a configured webhook",async
  let calls=0;
  try{globalThis.fetch=async()=>calls++;const r=res();await dispatch(req(payload),r);assert.equal(r.body.code,"LEGACY_DISABLED");assert.equal(calls,0);}
  finally{process.env.SELLERFLOW_LEGACY_DISPATCH="true";}
+});
+
+import {readOrders} from '../api/coupang-orders.js';
+import healthApi,{readiness} from '../api/coupang-health.js';
+import {createWing} from '../server/wing.js';
+const fixture40={COUPANG_VENDOR_ID:"A01234",COUPANG_ACCESS_KEY:"mock-id",COUPANG_SECRET_KEY:"mock-key"};
+const box40={shipmentBoxId:"123456789012345679",orderId:"123456789012345678",status:"ACCEPT",receiver:{name:"PRIVATE"},orderedAt:"2026-12-26T09:12:00+09:00",orderItems:[{vendorItemId:33,sellerProductName:"가상 사과",shippingCount:2,salesPrice:{units:2000}}]};
+const now40=new Date("2026-12-25T15:01:00Z");
+test("R40 settings do not enable traffic or reveal credentials",async()=>{
+ assert.equal(readiness(fixture40).canRead,false);
+ assert.equal(readiness({...fixture40,COUPANG_SECRET_KEY:" "}).configured,false);
+ assert.equal(readiness({...fixture40,VITE_COUPANG_ACCESS_KEY:"leak"}).configured,false);
+ assert.equal(readiness({...fixture40,VERCEL_ENV:"preview",SELLERFLOW_COUPANG_READ_APPROVED:"true"}).canRead,false);
+ const r=res();healthApi(req(null,"GET"),r);assert.equal(r.body.liveVerified,false);assert.ok(!JSON.stringify(r.body).includes("fixture"));
+});
+test("R40 signed v5 paging, precision, KST, no recipient",async()=>{
+ const urls=[];
+ const wing=createWing({env:fixture40,now:()=>now40,fetchImpl:async(url,options)=>{
+  assert.equal(options.method,"GET");assert.equal(options.redirect,"error");assert.match(options.headers.Authorization,/signature=[0-9a-f]{64}$/);
+  urls.push(new URL(url));
+  return new Response(JSON.stringify({code:200,data:urls.length===1?[box40]:[],nextToken:urls.length===1?"token+9":""}).replace('"123456789012345678"','123456789012345678'));
+ }});
+ const data=await readOrders(wing,{},now40);
+ assert.equal(data.from,"2026-12-24");assert.equal(data.to,"2026-12-26");
+ assert.equal(urls.length,2);assert.match(urls[0].pathname,/v5\/vendors\/A01234\/ordersheets$/);
+ assert.equal(urls[0].searchParams.get("createdAtFrom"),"2026-12-24+09:00");
+ assert.equal(urls[1].searchParams.get("nextToken"),"token+9");
+ assert.equal(data.orders[0].id,"CP-123456789012345678-123456789012345679-33");
+ assert.equal(data.orders[0].saleAmount,2000);assert.doesNotMatch(JSON.stringify(data),/PRIVATE|phone|address|customer/);
+});
+for(const [label,patch] of Object.entries({cancel:{orderItems:[{...box40.orderItems[0],cancelCount:1}]},split:{splitShipping:true},status:{status:"DEPARTURE"},empty:{orderItems:[]},date:{orderedAt:""}}))
+ test("R40 reject "+label,()=>assert.rejects(readOrders({listOrders:async()=>[{...box40,...patch}]})));
+test("R40 duplicate blocks entire response",()=>assert.rejects(readOrders({listOrders:async()=>[box40,box40]})));
+test("R40 zero results valid",async()=>assert.equal((await readOrders({listOrders:async()=>[]})).sourceCount,0));
+for(const q of [{createdAtFrom:"2026-02-30"},{createdAtTo:"2026-12-27"},{createdAtFrom:"2026-12-20"},{status:"ALL"}])
+ test("R40 reject query "+JSON.stringify(q),()=>assert.rejects(readOrders({},q,now40),/RANGE/));
+test("R40 hosted locked GET never sends and prevents caching",async()=>{
+ const saved=process.env.SELLERFLOW_COUPANG_READ_APPROVED;
+ delete process.env.SELLERFLOW_COUPANG_READ_APPROVED;
+ let calls=0;globalThis.fetch=async()=>{calls++};
+ const r=res();r.setHeader=(k,v)=>assert.match(v,/no-store/);
+ await ordersApi(req(null,"GET"),r);assert.equal(calls,0);assert.equal(r.statusCode,403);
+ if(saved)process.env.SELLERFLOW_COUPANG_READ_APPROVED=saved;
 });

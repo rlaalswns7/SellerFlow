@@ -325,3 +325,38 @@ html[data-theme="dark"] .opsPriority[data-priority="우선"]{color:#ffb49f;backg
   .operationPet *{animation:none!important;transition:none!important}
   .operationPet .petTrigger canvas{transform:none!important}
 }
+
+/* R40 — neutral surfaces, independent semantic alerts and charts */
+html[data-theme=light],html[data-theme=light] :is(.app,.operationPet,.sf34){
+ --ui-bg:#fff;--ui-surface:#fff;--ui-raised:#f5f5f5;--ui-edge:#dedede;
+ --ui-ink:#121212;--ui-muted:#575757;--ui-accent:#161616;--ui-on-accent:white;
+ --ui-active:#707070;--nav-surface:white;--nav-ink:#363636;--nav-selected:#eee;
+ --chart-line:#242424;--chart-secondary:#08786b;
+}
+html[data-theme=dark],html[data-theme=dark] :is(.app,.operationPet,.sf34){
+ --ui-bg:#000;--ui-surface:#101010;--ui-raised:#1c1c1c;--ui-edge:#343434;
+ --ui-ink:#fafafa;--ui-muted:#bcbcbc;--ui-accent:#fafafa;--ui-on-accent:#090909;
+ --ui-active:#adadad;--nav-surface:#080808;--nav-ink:#ddd;--nav-selected:#262626;
+ --chart-line:#eee;--chart-secondary:#56d7bc;
+}
+html[data-theme],html[data-theme] body,html[data-theme] .app,html[data-theme] .app main{
+ background:var(--ui-bg);color:var(--ui-ink);
+}
+.releaseNotice{font:500 13px/1.55 system-ui;text-align:center;padding:8px;background:var(--ui-raised);color:var(--ui-muted);border-bottom:1px solid var(--ui-edge)}
+html[data-theme] .app aside{background:var(--nav-surface)}
+html[data-theme] .app :is(.opsHero,.departmentHero,.workflowMap,.visualChart,.visualBrief,.panel,.topHeader,.mechanicalWorkspace,.commandDashboard,.mobileQuickActions,.wingPreview,.sf34){
+ background:var(--ui-surface);border-color:var(--ui-edge);color:var(--ui-ink);box-shadow:none;
+}
+html[data-theme] .app .departmentHero::before{display:none}
+html[data-theme] .app :is(.focusBand,.opsPipeline,.sf34 .fcards div,.sf34 .fposter,.sf34 button,input,select,textarea){
+ background:var(--ui-raised);border-color:var(--ui-edge);color:var(--ui-ink);
+}
+html[data-theme] .app :is(.focusBand small,.sf34 p,.sf34 small,.sf34 label,.sf34 span,.sf34 th,.wingPreview p){color:var(--ui-muted)}
+html[data-theme] .sf34{color-scheme:inherit}
+html[data-theme] .app .sf34 :is(h2,b,strong,td,summary){color:var(--ui-ink);border-color:var(--ui-edge)}
+html[data-theme] .app :is(.primary,.sf34 button[aria-pressed=true],.sf34 button.faccent){background:var(--ui-accent);color:var(--ui-on-accent)}
+.wingPreview{padding:18px;border:1px solid;border-radius:16px;margin:12px 0;overflow-wrap:anywhere}
+.wingPreview p{font-size:14px;margin:8px 0}
+.wingActions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:16px 0}
+.wingActions :is(select,button){min-height:44px;width:auto;max-width:100%;flex:1 1 145px}
+.wingActions button:disabled{opacity:.5;cursor:not-allowed}
