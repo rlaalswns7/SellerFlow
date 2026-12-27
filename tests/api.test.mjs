@@ -10,7 +10,7 @@ import {fetchCoupangOrders,getCoupangHealth} from '../src/coupang-client.js';
 const originalFetch=globalThis.fetch;
 const oldEnv={...process.env};
 after(()=>{globalThis.fetch=originalFetch;process.env=oldEnv;});
-Object.assign(process.env,{SELLERFLOW_LEGACY_DISPATCH:'true',SELLERFLOW_RUNTIME_ENABLED:'false',SELLERFLOW_ADMIN_PASSWORD:'fixture-only-password',SELLERFLOW_SESSION_SECRET:'fixture-only-secret',SELLERFLOW_PURCHASE_WEBHOOK_URL:'https://example.invalid/receiver',SUPABASE_URL:'https://example.invalid',SUPABASE_SECRET_KEY:'fixture-only-key',COUPANG_VENDOR_ID:'fixture',COUPANG_ACCESS_KEY:'fixture',COUPANG_SECRET_KEY:'fixture'});
+Object.assign(process.env,{SELLERFLOW_LEGACY_DISPATCH:'true',SELLERFLOW_RUNTIME_ENABLED:'false',SELLERFLOW_ADMIN_PASSWORD:'fixture-only-password',SELLERFLOW_SESSION_SECRET:'fixture-only-secret',SELLERFLOW_PURCHASE_WEBHOOK_URL:'https://example.invalid/receiver',SUPABASE_URL:'https://example.invalid',SUPABASE_SECRET_KEY:'fixture-only-key',COUPANG_VENDOR_ID:'fixture',COUPANG_ACCESS_KEY:'fixture-access',COUPANG_SECRET_KEY:'fixture-secret'});
 const backup={version:7,orders:[{id:'C1'}],products:[{id:1}],suppliers:[{id:1}]};
 function req(body,method='POST'){return{method,body,headers:{host:'example.invalid',origin:'https://example.invalid',cookie:`sellerflow_admin=${createSessionValue()}`}};}
 function res(){return{statusCode:0,body:null,status(s){this.statusCode=s;return this;},json(b){this.body=b;return this;}};}
@@ -83,3 +83,17 @@ test("R40 hosted locked GET never sends and prevents caching",async()=>{
  await ordersApi(req(null,"GET"),r);assert.equal(calls,0);assert.equal(r.statusCode,403);
  if(saved)process.env.SELLERFLOW_COUPANG_READ_APPROVED=saved;
 });
+
+const approved42={...fixture40,SELLERFLOW_SESSION_SECRET:"session42",SELLERFLOW_COUPANG_READ_APPROVED:"true",VERCEL_ENV:"production"};
+test("R42 approved preview never grants sales or reveals keys",()=>{
+ const r=readiness(approved42);
+ assert.equal(r.canRead,true);assert.equal(r.salesReady,false);assert.equal(r.checks.length,8);
+ for(const k of ["mock-id","mock-key","session42","A01234"])assert.ok(!JSON.stringify(r).includes(k));
+});
+for(const [label,patch] of Object.entries({session:{SELLERFLOW_SESSION_SECRET:""},duplicate:{COUPANG_SECRET_KEY:"mock-id"},exposed:{VITE_LABEL:"prefix-mock-key"},sample:{COUPANG_SECRET_KEY:"changeme"},preview:{VERCEL_ENV:"preview"}})){
+ test("R42 block "+label,()=>assert.equal(readiness({...approved42,...patch}).canRead,false));
+}
+for(const [label,patch] of Object.entries({canceled:{canceled:"true"},hold:{holdCountForCancel:"?"},negative:{cancelCount:-1},qty:{shippingCount:true},blank:{salesPrice:""},nullPrice:{salesPrice:null,orderPrice:8000},currency:{salesPrice:{units:10,currencyCode:"USD"}},fraction:{salesPrice:{units:100,nanos:10}},overflow:{salesPrice:Number.MAX_SAFE_INTEGER}})){
+ test("R42 stop entire preview "+label,()=>assert.rejects(readOrders({listOrders:async()=>[box40,{...box40,shipmentBoxId:44,orderItems:[{...box40.orderItems[0],...patch}]}]}, {},now40),/REVIEW/));
+}
+test("R42 pre-split shipment held",()=>assert.rejects(readOrders({listOrders:async()=>[{...box40,preSplitShipped:true}]},{},now40),/REVIEW/));
