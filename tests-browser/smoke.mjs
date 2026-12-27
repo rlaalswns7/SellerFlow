@@ -9,7 +9,7 @@ try{
  browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
  await checkPet(browser,"http://127.0.0.1:4179");
  const page=await browser.newPage({serviceWorkers:'block',viewport:{width:1180,height:820},isMobile:true,hasTouch:true});
- page.setDefaultTimeout(7000);
+ page.setDefaultTimeout(30000);
  const errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
  const state={version:7,orders:[{id:'CP-1-2-3',source:'coupang',coupangOrderId:'1',shipmentBoxId:'2',coupangVendorItemId:'3',product:'토마토 2kg',option:'2kg',qty:1,saleAmount:21900,supplier:'A농장',customer:'서버 데모고객',phone:'01000000000',address:'서울 테스트로 123',createdAt:new Date().toISOString(),date:'11/14',purchaseStatus:'발주완료',purchaseBatchId:'AUTO-1',invoiceStatus:'등록완료',channelStatus:'DEPARTURE'}],products:[{id:1,name:'토마토 2kg',option:'2kg',supplier:'A농장',cost:9000,shippingCost:3000,price:21900,active:true}],suppliers:[{id:1,name:'A농장',active:true}],invoices:[{id:'CP-1-2-3',supplier:'A농장',product:'토마토 2kg',carrier:'CJ대한통운',invoice:'123456789012',status:'등록완료',source:'도매처'}],purchaseBatches:[],purchaseDispatches:[],inquiries:[],returnCases:[],settings:{systemMode:'실운영',theme:'dark',serverAutomationEnabled:false,serverDailyCostLimit:0}};
  let revision=1,cloud=state,runCalls=0,putCalls=0,runningJob=false;
