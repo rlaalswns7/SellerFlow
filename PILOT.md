@@ -441,3 +441,7 @@ R39 운영 커밋 a7ababa 기준 별도 작업본. 예약 개선은 종료 상�
 - 일반 흰색, 다크 검정 배경. 경고와 차트의 식별색 유지.
 - https://developers.coupang.com/ko/api/shipments/po-list-query-paging-by-day 에서 GET v5, 날짜 오프셋, 페이징 확인. https://developers.coupang.com/ko/faq/where-can-i-issue-check-api-keyaccesskey-secretkey?market=KR 에서 인증값 3종 확인. 실제 계정 권한, 발급 상태, 실주문과 송장 처리는 검증하지 않았다.
 - 가상 API 테스트와 빌드 성공. 번들 크기 경고. 로컬 Chromium 실행 파일 누락으로 브라우저 자동 회귀검사 미완료. 운영 DB 쓰기, 마켓 접속 및 발송 금지 유지.
+
+## R41 · 2026-12-27 KST
+운영 기준 89f4356. 쿠팡 API 설정 확인에서 인증이 필요하면 같은 화면에 관리자 비밀번호 입력을 표시한다. 기존 관리자 세션을 사용하고 재인증으로 주문을 조회하지 않는다. 로그아웃 시 미리보기 제거. 서버 권한과 승인 잠금 유지.
+가상 인증 재시도, 쿠키, 키 누락, 실조회 차단, 로그아웃 후 재인증 확인. 재현 명령은 CHROMIUM_PATH를 지정하고 node tests-browser/auth41.mjs 실행. 빌드 통과, 번들 크기 경고. 운영 인증값, 실마켓, 공급처 발송 미검증. 두 영상 전체 자막 미확보. 전체 검사 결과는 배포 기록과 CHECKS.txt 참조.

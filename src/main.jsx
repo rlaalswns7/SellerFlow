@@ -1850,11 +1850,31 @@ function CoupangPreview(){
   const [busy,setBusy]=useState(false);
   const [status,choose]=useState("ACCEPT");
   const pending=useRef(false);
-  async function check(read=false){
+  const [session,setSession]=useState("unknown");
+  async function check(read=false,action="",form=null){
     if(pending.current)return;
     pending.current=true;setBusy(true);setReport(null);
     try{
+      if(action){
+        const login=action==="login";
+        const body=login?JSON.stringify({password:form.elements.password.value}):"{}";
+        form?.reset();
+        const response=await fetch(login?"/api/auth-login":"/api/auth-logout",{
+          method:"POST",credentials:"same-origin",mode:"same-origin",redirect:"error",
+          headers:{"Content-Type":"application/json"},body,signal:AbortSignal.timeout(15000)
+        });
+        const auth=await response.json();
+        if(!response.ok||auth?.ok!==true){
+          setReport({text:login?(auth.code==="BAD_PASSWORD"?"관리자 비밀번호를 다시 확인하세요.":"관리자 인증 설정을 확인하세요."):"로그아웃 실패 · 다시 시도하세요."});
+          return;
+        }
+        if(!login){
+          setSession("unknown");setReport({text:"로그아웃했습니다."});return;
+        }
+        setSession("active");
+      }
       const info=await getCoupangHealth();
+      setSession("active");
       const issues=[info.missing?.length?"미설정 · "+info.missing.join(", "):"",
         info.invalid?.length?"형식 또는 공개 변수 확인 · "+info.invalid.join(", "):""].filter(Boolean);
       if(!info.canRead || !read){
@@ -1863,7 +1883,10 @@ function CoupangPreview(){
       }
       const data=await fetchCoupangOrders({status});
       setReport({ready:true,text:data.from+" ~ "+data.to+" (한국시간) · 배송 묶음 "+data.boxCount+"건 · 주문 항목 "+data.orders.length+"건",rows:data.orders});
-    }catch(e){setReport({text:e.code==="AUTH_REQUIRED"?"설정에서 관리자 인증 후 다시 확인하세요.":e.message});}
+    }catch(e){
+      if(e.code==="AUTH_REQUIRED")setSession("login");
+      setReport({text:e.code==="AUTH_REQUIRED"?"SellerFlow 관리자 인증이 필요합니다.":action?"인증 상태를 확인할 수 없습니다. 설정을 다시 확인하세요.":e.message});
+    }
     finally{pending.current=false;setBusy(false);}
   }
   return <section className="wingPreview">
@@ -1876,6 +1899,12 @@ function CoupangPreview(){
       <button className="primary" disabled={busy||!report?.ready} onClick={()=>check(true)}>읽기 전용 조회</button>
     </div>
     <p role="status">{busy?"확인 중…":report?.text||"설정 확인은 쿠팡에 접속하지 않습니다."}</p>
+    {session==="login"&&<form className="wingActions" onSubmit={event=>{event.preventDefault();check(false,"login",event.currentTarget)}}>
+      <label>SellerFlow 관리자 비밀번호<input type="password" name="password" autoComplete="current-password" required disabled={busy}/></label>
+      <button className="primary" type="submit" disabled={busy}>인증하고 설정 확인</button>
+      <p>관리자 세션은 12시간 유지됩니다. 쿠팡 비밀번호나 API 키를 입력하지 마세요.</p>
+    </form>}
+    {session==="active"&&<button className="secondary" disabled={busy} onClick={()=>check(false,"logout")}>관리자 로그아웃</button>}
     {report?.rows?.length>0&&<div style={{overflowX:"auto"}}><table><thead><tr><th>상품</th><th>옵션</th><th>수량</th><th>단가</th></tr></thead>
       <tbody>{report.rows.map(o=><tr key={o.id}><td>{o.product}</td><td>{o.option}</td><td>{o.qty}</td><td>{o.saleAmount.toLocaleString()}원</td></tr>)}</tbody></table></div>}
   </section>;
