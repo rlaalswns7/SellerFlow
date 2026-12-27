@@ -1851,9 +1851,26 @@ function CoupangPreview(){
   const [status,choose]=useState("ACCEPT");
   const pending=useRef(false);
   const [session,setSession]=useState("unknown");
+  const [checks,setChecks]=useState([]);
+  const revision=useRef(0);
+  useEffect(()=>{
+    function clear(){
+      revision.current++;
+      setChecks([]);setReport(null);setSession("unknown");
+    }
+    function hide(){if(document.hidden)clear()}
+    document.addEventListener("visibilitychange",hide);
+    window.addEventListener("pagehide",clear);
+    return ()=>{
+      revision.current++;
+      document.removeEventListener("visibilitychange",hide);
+      window.removeEventListener("pagehide",clear);
+    };
+  },[]);
   async function check(read=false,action="",form=null){
     if(pending.current)return;
-    pending.current=true;setBusy(true);setReport(null);
+    const ticket=++revision.current;
+    pending.current=true;setBusy(true);setReport(null);setChecks([]);
     try{
       if(action){
         const login=action==="login";
@@ -1864,6 +1881,7 @@ function CoupangPreview(){
           headers:{"Content-Type":"application/json"},body,signal:AbortSignal.timeout(15000)
         });
         const auth=await response.json();
+        if(ticket!==revision.current)return;
         if(!response.ok||auth?.ok!==true){
           setReport({text:login?(auth.code==="BAD_PASSWORD"?"관리자 비밀번호를 다시 확인하세요.":"관리자 인증 설정을 확인하세요."):"로그아웃 실패 · 다시 시도하세요."});
           return;
@@ -1874,17 +1892,21 @@ function CoupangPreview(){
         setSession("active");
       }
       const info=await getCoupangHealth();
+      if(ticket!==revision.current)return;
+      setChecks(Array.isArray(info.checks)?info.checks:[]);
       setSession("active");
       const issues=[info.missing?.length?"미설정 · "+info.missing.join(", "):"",
         info.invalid?.length?"형식 또는 공개 변수 확인 · "+info.invalid.join(", "):""].filter(Boolean);
-      if(!info.canRead || !read){
-        setReport({text:issues.join(" / ")||(info.canRead?"설정 확인 완료 · 실제 인증은 조회 시 확인합니다.":"주문 조회 잠금 · 서버 승인 전에는 연결하지 않습니다."),ready:info.canRead===true});
+      if(info.canRead!==true || !read){
+        setReport({text:issues.join(" / ")||(info.canRead?"설정 확인 완료 · 실제 인증은 조회 시 확인합니다.":"주문 조회 잠금 · 아래 설정과 승인 상태를 확인하세요."),ready:info.canRead===true});
         return;
       }
       const data=await fetchCoupangOrders({status});
+      if(ticket!==revision.current)return;
       setReport({ready:true,text:data.from+" ~ "+data.to+" (한국시간) · 배송 묶음 "+data.boxCount+"건 · 주문 항목 "+data.orders.length+"건",rows:data.orders});
     }catch(e){
-      if(e.code==="AUTH_REQUIRED")setSession("login");
+      if(ticket!==revision.current)return;
+      if(e.code==="AUTH_REQUIRED"){setSession("login");setChecks([])}
       setReport({text:e.code==="AUTH_REQUIRED"?"SellerFlow 관리자 인증이 필요합니다.":action?"인증 상태를 확인할 수 없습니다. 설정을 다시 확인하세요.":e.message});
     }
     finally{pending.current=false;setBusy(false);}
@@ -1899,6 +1921,13 @@ function CoupangPreview(){
       <button className="primary" disabled={busy||!report?.ready} onClick={()=>check(true)}>읽기 전용 조회</button>
     </div>
     <p role="status">{busy?"확인 중…":report?.text||"설정 확인은 쿠팡에 접속하지 않습니다."}</p>
+    {checks.length>0&&<section aria-label="판매 준비 점검">
+      <h3>판매 준비 점검 · 실판매 잠금</h3>
+      <p>서버의 설정 항목만 확인했어요. 쿠팡 인증과 실제 배송·정산은 검증되지 않았어요.</p>
+      <dl>{checks.map(([key,value])=><div key={key} style={{display:"flex",flexWrap:"wrap",gap:8,padding:"12px 0",borderBottom:"1px solid #8885"}}>
+        <dt style={{flex:"1 1 160px",fontWeight:600}}>{key}</dt><dd style={{flex:"2 1 215px",margin:0}}>{value}</dd>
+      </div>)}</dl>
+    </section>}
     {session==="login"&&<form className="wingActions" onSubmit={event=>{event.preventDefault();check(false,"login",event.currentTarget)}}>
       <label>SellerFlow 관리자 비밀번호<input type="password" name="password" autoComplete="current-password" required disabled={busy}/></label>
       <button className="primary" type="submit" disabled={busy}>인증하고 설정 확인</button>
