@@ -47,6 +47,18 @@ try{
  await page.getByRole('heading',{name:'AI 운영 센터',exact:true}).waitFor();
  await page.getByRole('heading',{name:'AI가 먼저 고른 판매 후보',exact:true}).waitFor();
  await page.locator('.departmentVisuals').getByText('21,900원',{exact:true}).waitFor();
+ await go("운영 센터");
+ await page.locator(".workFilters").waitFor();
+ await page.locator('.workFilters [data-work="urgent"]').tap();
+ assert.ok(await page.locator('.taskList [data-work="urgent"]').count()>0);
+ await page.locator('.workFilters [data-work="review"]').tap();
+ assert.equal(await page.locator('.taskList [data-work="urgent"]').count(),0);
+ for(const name of ["오류함","시뮬레이션","체크리스트","할일"])await page.locator(".wideTabs").getByText(name,{exact:true}).tap();
+ await go("종합 대시보드");
+ await page.locator(".workSummary").tap();
+ await page.locator(".workFilters").waitFor();
+ await go("종합 대시보드");
+ console.log("PASS R44 operations, filters, tabs, home");
  if(process.env.CORE_PREVIEW){await page.waitForTimeout(500);await page.screenshot({path:process.env.CORE_PREVIEW});}
  await page.getByRole('button',{name:'집중 모드',exact:true}).tap();
  assert.equal(await page.locator('.app>aside').isVisible(),false);
