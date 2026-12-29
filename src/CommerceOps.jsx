@@ -36,9 +36,11 @@ export function OperationsSummary({focusMode,toggleFocus,monitor,tasks,followTas
       </span></div>
     <div className="modeRail"><p className="opsAIStatus">{aiReady ? "AI 분석 연결됨" : "AI 분석 설정 대기"}</p>
       <button className="secondary" aria-pressed={focusMode} onClick={toggleFocus}>{focusMode?"전체 메뉴 보기":"집중 모드"}</button></div>
-    <div className="focusBand">
-      <div><small>먼저 확인할 일</small><strong>{tasks[0]?.label ?? (quiet?"현재 확인 요청이 없어요":"자동화 상태 확인 대기")}</strong>
-      {tasks.length>1 && <small>이어서 확인할 항목 {tasks.length-1}개</small>}</div>
+    <div className="focusBand" data-work={tasks.length?(tasks[0].priority===0?"urgent":"review"):undefined}>
+      <div><small className="workBadge">{tasks.length?(tasks[0].priority===0?"우선 처리":"확인 필요"):"오늘 할 일"}</small><strong>{tasks[0]?.label ?? (quiet?"현재 확인 요청이 없어요":"자동화 상태 확인 대기")}</strong>
+      <button className="workSummary" onClick={()=>openPage("운영 센터")}>
+        <span data-work="urgent">우선 처리 {tasks.filter(t=>!t.priority).length}</span>
+        <span data-work="review">확인 필요 {tasks.filter(t=>t.priority).length}</span>전체 보기 ↗</button></div>
       {tasks[0] && <button className="primary" onClick={()=>followTask(tasks[0])}>확인하러 가기 ↗</button>}
     </div>
     <div className="opsMetrics">

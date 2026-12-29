@@ -360,3 +360,21 @@ html[data-theme] .app :is(.primary,.sf34 button[aria-pressed=true],.sf34 button.
 .wingActions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:16px 0}
 .wingActions :is(select,button){min-height:44px;width:auto;max-width:100%;flex:1 1 145px}
 .wingActions button:disabled{opacity:.5;cursor:not-allowed}
+
+/* R44 – green means pending review, never approval. */
+:is([data-work=urgent],.opsPriority[data-priority="우선"]){--sign:#b51531;--wash:#fff1f2;--rim:#f6b8c3}
+:is([data-work=review],.opsPriority[data-priority="확인"]){--sign:#006541;--wash:#eafaf2;--rim:#a5dfc5}
+html[data-theme=dark] :is([data-work=urgent],.opsPriority[data-priority="우선"]){--sign:#ff99a6;--wash:#30171e;--rim:#713342}
+html[data-theme=dark] :is([data-work=review],.opsPriority[data-priority="확인"]){--sign:#72e5ac;--wash:#0c281f;--rim:#245942}
+html[data-theme] :is(.app,.operationPet) :is([data-work],.opsPriority[data-priority]){color:var(--sign);background:var(--wash);border-color:var(--rim)}
+html[data-theme] :is(.app,.operationPet) :is(.focusBand,.coreTasks button,.taskRow)[data-work]{border:1px solid var(--rim);border-inline-start:4px solid var(--sign);color:var(--ui-ink);overflow-wrap:anywhere}
+html[data-theme] :is(.app,.operationPet) .workBadge{font-size:12px;font-weight:750;color:var(--sign,var(--ui-muted));white-space:nowrap}
+html[data-theme] .app .taskRow[data-work]{grid-template-columns:auto minmax(0,1fr) auto;min-height:58px}
+html[data-theme] .app .taskRow[data-work] small{color:var(--ui-muted)}
+.app .workFilters,.app .workSummary{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0}
+.app .workFilters button,.app .workSummary{background:var(--ui-surface);color:var(--ui-ink);border:1px solid var(--ui-edge);border-radius:12px;padding:6px 10px;min-height:44px;font-weight:650;cursor:pointer;font-size:13px}
+.app .workSummary span{padding:5px 7px;border-radius:7px}
+.app .workFilters button[aria-pressed=true]{outline:2px solid currentColor;outline-offset:-2px}
+.app .focusBand>div{min-width:0;max-width:100%}
+.operationPet .coreTasks button{min-height:44px}
+@media(max-width:700px){.app .operationsGrid{grid-template-columns:minmax(0,1fr)}.app .workFilters button{padding:5px 7px}}

@@ -692,6 +692,7 @@ function App() {
     const issues = buildOperationsIssues(orders, products, suppliers, invoices, inquiries, returnCases);
 
     if (issues.some((x) => x.level === "danger")) items.push({ type: "운영 오류", message: `즉시 확인할 위험 항목 ${issues.filter((x) => x.level === "danger").length}건`, page: "운영 센터", level: "danger" });
+    if (orders.some(o=>o.supplier==="미연결")) items.push({type:"도매처 연결",message:"미연결 주문 확인",page:"상품 연결",level:"warning"});
     if (unlinkedProducts) items.push({ type: "상품 연결", message: `${unlinkedProducts}개 상품의 도매처 연결이 필요합니다.`, page: "상품 연결", level: "warning" });
     if (pausedProducts) items.push({ type: "자동화 중지", message: `${pausedProducts}개 상품의 자동화가 중지돼 있습니다.`, page: "상품 연결", level: "warning" });
     if (purchaseWaiting) items.push({ type: "발주 대기", message: `${purchaseWaiting}건이 발주를 기다리고 있습니다.`, page: "발주 관리", level: oldPurchase ? "danger" : "warning" });
@@ -727,10 +728,11 @@ function App() {
     return items;
   }, [products, orders, invoices, inquiries, returnCases, suppliers]);
 
-  const unreadCount = notifications.filter((n) => !n.read).length + derivedNotifications.length;
+  const [opsTab,setOpsTab]=useState("할일");
 
   const openPage = (name, options = {}) => {
     if (!roleCanAccess(settings.currentRole || "관리자", name)) { alert(`${settings.currentRole} 권한에서는 ${name} 메뉴를 사용할 수 없습니다.`); return; }
+    if (name === "운영 센터") setOpsTab(options.tab || "할일");
     if (name === "주문내역") setOrderFilter(options.orderFilter || "all");
     if (name === "운송장 관리") setInvoiceFilter(options.invoiceFilter || "all");
     if (name === "상품 연결") setProductFilter(options.productFilter || "all");
@@ -760,7 +762,7 @@ function App() {
     alerts:[...derivedNotifications,...notifications.filter(row=>!row.read)],
     reviewReasons:candidates.reviewReasons,pending:candidates.pendingProducts.length+candidates.pendingSuppliers.length});
   function followTask(task){
-    openPage(task.target);
+    openPage(task.target,task.target==="운영 센터"?{tab:"오류함"}:{});
     if(task.anchor) requestAnimationFrame(()=>{
       const section=document.getElementById(task.anchor);
       if(section){section.open=true;section.scrollIntoView({block:"center"});section.querySelector("summary")?.focus({preventScroll:true});}
@@ -775,6 +777,7 @@ function App() {
         <nav aria-label="SellerFlow 메뉴">
           <div className="workspaceNavGroup">
             <button className={page==="커머스 센터"?"active":""} aria-current={page==="커머스 센터"?"page":undefined} onClick={()=>openPage("커머스 센터")}><em aria-hidden="true">◈</em>종합 대시보드</button>
+            {canAccess("운영 센터") && <button className={page==="운영 센터"?"active":""} aria-current={page==="운영 센터"?"page":undefined} onClick={()=>openPage("운영 센터")}><em aria-hidden="true">☷</em>운영 센터</button>}
           </div>
           <details className="workspaceNavGroup manualNav departmentNav" open>
             <summary>AI 부서</summary>
@@ -798,7 +801,7 @@ function App() {
                 <button key={theme} type="button" aria-pressed={resolvedTheme===theme} onClick={()=>setSettings(prev=>({...prev,theme}))}>{label}</button>)}
             </div>
             <button className="secondary undoTop" onClick={undoLast} disabled={!undoStack.length}>↶ 되돌리기</button>
-            <button className="bell" onClick={() => openPage("운영 센터")}>알림 {unreadCount}</button>
+            <button className="bell" data-work={tasks.length?(tasks[0].priority===0?"urgent":"review"):undefined} onClick={() => openPage("운영 센터")}>알림 {tasks.length}</button>
           </div>
         </header>
 
@@ -810,7 +813,7 @@ function App() {
                 .map(([target, label]) => <button type="button" key={target} aria-current={page === target ? "step" : undefined} onClick={() => openPage(target)}>{label}</button>)}
             </nav>}
           {page === "대시보드" && <Dashboard {...shared} derivedNotifications={derivedNotifications} globalSearch={globalSearch} setPage={openPage} />}
-          {page === "운영 센터" && <OperationsPage {...shared} derivedNotifications={derivedNotifications} />}
+          {page === "운영 센터" && <OperationsPage {...shared} {...{tasks,followTask,canAccess}} tab={opsTab} setTab={setOpsTab} />}
           {page === "주문내역" && <OrderPage {...shared} orderFilter={orderFilter} globalSearch={globalSearch} />}
           {page === "도매처 관리" && <SupplierPage {...shared} />}
           {page === "상품 연결" && <ProductLinkPage {...shared} productFilter={productFilter} />}
@@ -917,7 +920,7 @@ function Dashboard({ orders, products, suppliers, invoices, inquiries, returnCas
         <section className="commandNotices panel noticePanel">
           <div className="panelHead"><h2>알림 센터</h2><button className="secondary" onClick={() => setNotifications(prev => prev.map(n => ({ ...n, read: true })))}>모두 읽음</button></div>
           {allNotices.length === 0 ? <EmptyLine text="현재 긴급 알림이 없습니다." /> : allNotices.slice(0, 3).map(n => (
-            <button key={n.id} className={`noticeRow ${n.level || "info"}`} onClick={() => n.page && setPage(n.page)}>
+            <button key={n.id} className="noticeRow" data-work={n.level==="danger"?"urgent":"review"} onClick={() => n.page && setPage(n.page)}>
               <span><b>{n.type}</b><small>{n.message}</small></span><em>↗</em>
             </button>
           ))}
@@ -970,26 +973,20 @@ function WorkflowMap({ stages, visibleStages, setPage }) {
   </section>;
 }
 
-function OperationsPage({ orders, setOrders, products, suppliers, invoices, purchaseBatches, inquiries, returnCases, activityLogs, openPage, pushActivity, settings }) {
-  const [tab, setTab] = useState("할일");
+function OperationsPage({ tasks,followTask,canAccess,tab,setTab,orders, setOrders, products, suppliers, invoices, purchaseBatches, inquiries, returnCases, activityLogs, openPage, pushActivity, settings }) {
+
   const issues = useMemo(() => buildOperationsIssues(orders, products, suppliers, invoices, inquiries, returnCases), [orders, products, suppliers, invoices, inquiries, returnCases]);
   const waiting = orders.filter(o => !o.marketing && o.purchaseStatus === "발주대기");
   const invoiceWaiting = invoices.filter(r => r.status === "송장대기");
   const registerReady = invoices.filter(r => r.status === "등록대기");
   const csUrgent = inquiries.filter(q => q.deadline === "오늘" && q.status !== "답변완료");
   const manual = returnCases.filter(c => !c.processed && ["품질문제","오배송","파손","사기의심"].includes(c.reason));
-  const tasks = [
-    issues.some(x=>x.level==="danger") && {level:"danger",title:"운영 오류 먼저 확인",description:`위험 ${issues.filter(x=>x.level==="danger").length}건`,page:"운영 센터"},
-    csUrgent.length && {level:"danger",title:"오늘 CS 답변",description:`${csUrgent.length}건`,page:"CS 관리"},
-    manual.length && {level:"danger",title:"CS 수동검토",description:`${manual.length}건`,page:"CS 관리"},
-    orders.some(o=>o.supplier==="미연결") && {level:"warning",title:"도매처 연결",description:`${orders.filter(o=>o.supplier==="미연결").length}건`,page:"상품 연결"},
-    waiting.length && {level:"warning",title:"도매처 발주",description:`${waiting.length}건`,page:"발주 관리"},
-    invoiceWaiting.length && {level:"warning",title:"송장 수신",description:`${invoiceWaiting.length}건`,page:"운송장 관리"},
-    registerReady.length && {level:"info",title:"쿠팡 송장 등록",description:`${registerReady.length}건`,page:"운송장 관리"},
-  ].filter(Boolean);
+  const urgent = tasks.filter(t=>t.priority===0).length;
+  const [filter,setFilter]=useState("전체");
+  const visibleTasks=tasks.filter(t=>filter==="전체" || (filter==="우선 처리")===(t.priority===0));
   const blocked = orders.filter(o => orderRiskReasons(o, products, suppliers, invoices).length > 0);
   const simulation = { total:orders.filter(o=>!o.marketing && ["발주대기","수동검토","보류"].includes(o.purchaseStatus)).length, pass:waiting.filter(o=>orderRiskReasons(o,products,suppliers,invoices).length===0).length, blocked:blocked.length };
-  const health = settings.apiOutage || issues.some(x=>x.level==="danger") ? "긴급" : issues.length || tasks.length ? "확인 필요" : "정상";
+  const health = urgent || settings.apiOutage || issues.some(x=>x.level==="danger") ? "긴급" : issues.length || tasks.length ? "확인 필요" : "정상";
   const retryIssue = (issue) => {
     const order = orders.find(o => o.id === issue.target);
     if (!order) return openPage(issue.page);
@@ -1004,12 +1001,23 @@ function OperationsPage({ orders, setOrders, products, suppliers, invoices, purc
   const morning = [`전날 미처리 발주 ${orders.filter(o=>o.purchaseStatus==="발주대기"&&daysAgo(o.createdAt)>=1).length}건`,`송장 미수신 ${invoiceWaiting.length}건`,`CS 미처리 ${csUrgent.length+manual.length}건`];
   const closing = [`오늘 발주대기 ${waiting.length}건`,`쿠팡 등록대기 ${registerReady.length}건`,`미답변 CS ${csUrgent.length}건`,`운영 위험 ${issues.filter(x=>x.level==="danger").length}건`];
   return <>
-    <PageHead title="운영 센터" description="오늘 할 일·오류·마감·시뮬레이션·시작/마감 체크리스트를 한곳에서 관리합니다." actions={<><span className={`healthBadge ${health==='긴급'?'danger':health==='정상'?'ok':''}`}>운영 상태 · {health}</span><button className="secondary" onClick={exportOperations}>운영 Excel</button></>} />
+    <PageHead title="운영 센터" description="오늘 할 일·오류·마감·시뮬레이션·시작/마감 체크리스트를 한곳에서 관리합니다." actions={<><span className={`healthBadge ${health==='긴급'?'danger':health==='정상'?'ok':''}`}>운영 상태 · {health}</span><button className="secondary" disabled={settings.currentRole!=="관리자"} onClick={exportOperations}>운영 Excel</button></>} />
     <div className="tabs wideTabs">{["할일","오류함","시뮬레이션","체크리스트"].map(x=><button key={x} className={tab===x?"on":""} onClick={()=>setTab(x)}>{x}</button>)}</div>
     <div className="cards"><MiniStat title="오늘 할 일" value={tasks.length}/><MiniStat title="위험 오류" value={issues.filter(x=>x.level==="danger").length}/><MiniStat title="발주 대기" value={waiting.length}/><MiniStat title="등록 가능" value={registerReady.length}/></div>
+    {tab==="할일" && <div className="operationsGrid"><div className="panel">
+      <h2>오늘 할 일</h2>
+      <div className="workFilters" aria-label="할 일 필터">
+        {[["전체",tasks.length],["우선 처리",urgent],["확인 필요",tasks.length-urgent]].map(([name,n],i)=>
+          <button key={name} data-work={i===1?"urgent":i===2?"review":undefined} aria-pressed={filter===name} onClick={()=>setFilter(name)}>{name} {n}</button>)}
+      </div>
+      {visibleTasks.length?<div className="taskList">{visibleTasks.map(t=>
+        <button key={t.key} className="taskRow" data-work={t.priority===0?"urgent":"review"} onClick={()=>followTask(t)}>
+          <span className="workBadge">{t.priority===0?"우선 처리":"확인 필요"}</span>
+          <span><b>{t.label}</b><small>{t.anchor?"승인 조건 검토":t.target==="운영 센터"?"오류함":t.target}</small></span>
+          <span aria-hidden="true">↗</span>
+        </button>)}</div>:<EmptyLine text="이 분류에 남은 할 일이 없습니다."/>}</div><div className="panel"><div className="panelHead"><div><h2>도매처 마감</h2><p>발주/송장 남은 시간</p></div></div>{deadlines.length?deadlines.map(d=><div className="deadlineRow" key={d.supplier.id}><div><b>{d.supplier.name}</b><small>{d.supplier.method}</small></div><div><span>발주 {d.purchaseCount}건</span><strong className={(d.purchaseMinutes??999)<=60?"dangerText":""}>{formatCountdown(d.purchaseMinutes)}</strong></div><div><span>송장 {d.invoiceCount}건</span><strong className={(d.invoiceMinutes??999)<=60?"dangerText":""}>{formatCountdown(d.invoiceMinutes)}</strong></div></div>):<EmptyLine text="대기 작업 없음"/>}</div></div>}
     {tab==="할일" && <DailyOperations {...{orders,invoices,purchaseBatches,inquiries,returnCases,suppliers,openPage,settings}} />}
-    {tab==="할일" && <div className="operationsGrid"><div className="panel"><div className="panelHead"><div><h2>오늘 할 일 자동 큐</h2><p>위험 → 마감 → 일반 작업 순</p></div></div>{tasks.length? <div className="taskList">{tasks.map((t,i)=><button key={i} className={`taskRow ${t.level}`} onClick={()=>openPage(t.page)}><span className="taskIndex">{i+1}</span><span><b>{t.title}</b><small>{t.description}</small></span><em>열기 →</em></button>)}</div>:<EmptyLine text="처리할 긴급 작업이 없습니다."/>}</div><div className="panel"><div className="panelHead"><div><h2>도매처 마감</h2><p>발주/송장 남은 시간</p></div></div>{deadlines.length?deadlines.map(d=><div className="deadlineRow" key={d.supplier.id}><div><b>{d.supplier.name}</b><small>{d.supplier.method}</small></div><div><span>발주 {d.purchaseCount}건</span><strong className={(d.purchaseMinutes??999)<=60?"dangerText":""}>{formatCountdown(d.purchaseMinutes)}</strong></div><div><span>송장 {d.invoiceCount}건</span><strong className={(d.invoiceMinutes??999)<=60?"dangerText":""}>{formatCountdown(d.invoiceMinutes)}</strong></div></div>):<EmptyLine text="대기 작업 없음"/>}</div></div>}
-    {tab==="오류함" && <div className="panel"><div className="panelHead"><div><h2>오류함 · 이상 주문</h2><p>실패 원인과 해결 화면을 바로 제공합니다.</p></div></div><div className="table"><table><thead><tr><th>중요도</th><th>유형</th><th>대상</th><th>원인</th><th>작업</th></tr></thead><tbody>{issues.length?issues.map(i=><tr key={i.id}><td><span className={`severity ${i.level}`}>{i.level==='danger'?'긴급':'확인'}</span></td><td>{i.type}</td><td><b>{i.target}</b></td><td>{i.message}</td><td className="actions"><button className="secondary" onClick={()=>openPage(i.page)}>해결</button><button className="secondary" onClick={()=>retryIssue(i)}>재시도</button></td></tr>):<tr><td colSpan="5">오류 없음</td></tr>}</tbody></table></div></div>}
+    {tab==="오류함" && <div className="panel"><div className="panelHead"><div><h2>오류함 · 이상 주문</h2><p>실패 원인과 해결 화면을 바로 제공합니다.</p></div></div><div className="table"><table><thead><tr><th>중요도</th><th>유형</th><th>대상</th><th>원인</th><th>작업</th></tr></thead><tbody>{issues.length?issues.map(i=><tr key={i.id}><td><span className="workBadge" data-work={i.level==="danger"?"urgent":"review"}>{i.level==='danger'?'긴급':'확인'}</span></td><td>{i.type}</td><td><b>{i.target}</b></td><td>{i.message}</td><td className="actions"><button className="secondary" onClick={()=>openPage(i.page)}>해결</button><button className="secondary" disabled={!canAccess(i.page)||settings.currentRole==="조회 전용"} onClick={()=>retryIssue(i)}>재시도</button></td></tr>):<tr><td colSpan="5">오류 없음</td></tr>}</tbody></table></div></div>}
     {tab==="시뮬레이션" && <><AutomationCheck /><div className="panel"><div className="panelHead"><div><h2>자동화 사전 시뮬레이션</h2><p>지금 자동화를 실행했을 때 처리/차단될 주문을 실제 변경 없이 계산합니다.</p></div></div><div className="cards"><MiniStat title="검사 대상" value={simulation.total}/><MiniStat title="즉시 처리 가능" value={simulation.pass}/><MiniStat title="차단/검토" value={simulation.blocked}/><MiniStat title="API 재시도 한도" value={Number(settings.retryLimit||3)}/></div><p className="securityNote">실운영 모드에서도 이 버튼은 상태를 변경하지 않습니다. 실제 API 호출 전 미리보기 용도입니다.</p></div></>}
     {tab==="체크리스트" && <div className="operationsGrid"><div className="panel"><h2>아침 시작 체크리스트</h2>{morning.map((x,i)=><label className="checkLine" key={x}><input type="checkbox"/> {i+1}. {x}</label>)}</div><div className="panel"><h2>마감 전 체크리스트</h2>{closing.map((x,i)=><label className="checkLine" key={x}><input type="checkbox"/> {i+1}. {x}</label>)}</div></div>}
     <div className="panel"><div className="panelHead"><div><h2>최근 운영 기록</h2></div></div><LogTable rows={activityLogs.slice(0,12)}/></div>
