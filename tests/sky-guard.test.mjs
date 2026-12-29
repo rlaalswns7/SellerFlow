@@ -25,7 +25,7 @@ for(const field of ["cost","recipient","date"])test("queued terms change "+field
 });
 test("wrong remote order cannot be acknowledged",async()=>{
   const s=state(),job=planJobs(s,now()).jobs[0];
-  await assert.rejects(executeJob(job,s,{now,wing:{getBox:async()=>({shipmentBoxId:"1",orderId:"999",status:"ACCEPT",
+  await assert.rejects(executeJob(job,s,{now,wing:{getBox:async()=>({shipmentBoxId:"1",orderId:"999",orderedAt:now().toISOString(),status:"ACCEPT",
     orderItems:[{vendorItemId:"3",sellerProductName:item.name,shippingCount:1,salesPrice:item.price}]})}}),{code:"ORDER_CHANGED"});
 });
 test("growth comparisons exclude duplicates and claims, keep ad costs separate and remove names",()=>{

@@ -36,7 +36,16 @@ export function wingCourier(carrier, number) {
   return result[0];
 }
 export function kstDate(now = new Date()) { return new Date(now.getTime() + 9 * 3600000).toISOString().slice(0, 10); }
+// Validate the local calendar day before applying any UTC offset.
+export function validOrderedAt(value) {
+  if (typeof value !== "string") return false;
+  const match = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))?$/.exec(value);
+  if (!match || !Number.isFinite(Date.parse(value))) return false;
+  const day = new Date(match[1] + "T00:00:00Z");
+  return Number.isFinite(day.getTime()) && day.toISOString().slice(0,10) === match[1];
+}
 export function normalizeBox(box) {
+  if (!validOrderedAt(box.orderedAt)) throw new AutomationError("BAD_ORDER", "주문 일시 확인 필요");
   const boxId = wingInteger(box.shipmentBoxId, "shipmentBoxId"), orderId = wingInteger(box.orderId, "orderId");
   if (!Array.isArray(box.orderItems) || !box.orderItems.length) throw new AutomationError("BAD_ORDER", "상품 목록 누락");
   if (new Set(box.orderItems.map(i => String(i.vendorItemId))).size !== box.orderItems.length) throw new AutomationError("DUPLICATE_ITEM", "배송번호 안에 옵션 ID가 겹쳐 수동 확인이 필요합니다");
