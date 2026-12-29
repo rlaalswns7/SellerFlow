@@ -79,7 +79,7 @@ export function coreTasks({alerts,status,settings,pending,reviewReasons=[],canAc
     const summary=reasons.slice(0,2).join(" / ")+(reasons.length>2?" 외 "+(reasons.length-2)+"가지":"");
     add(`상품·공급처 ${pending}건 승인 검토`+(summary?" · "+summary:""),"커머스 센터",[pending,reasons],1,"core-approvals");
   }
-  for(const row of visible.filter(row=>row.level==="warning"))
+  for(const row of visible.filter(row=>row.level==="warning" || (row.level==="info" && row.type==="쿠팡 등록")))
     add(row.type+" 확인",row.page,row.id ?? row.message,2);
   return tasks;
 }

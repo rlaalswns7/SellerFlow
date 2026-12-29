@@ -114,8 +114,8 @@ export default function OperationsPet({resolvedTheme,settings,openPage,canAccess
       <p className="petStatus" role="status">{label}</p>
       {(blocked>0 || running>0) && <p className="muted">보류 집계 {blocked}건 · 조회된 진행 작업 {running}건</p>}
       <div className="coreTasks">
-        {tasks.map(task=><button key={task.key} type="button" onClick={()=>follow(task)}>
-          <small>{["우선","승인","확인"][task.priority]}</small>{task.label} ↗</button>)}
+        {tasks.map(task=><button data-work={task.priority===0?"urgent":"review"} key={task.key} type="button" onClick={()=>follow(task)}>
+          <small className="workBadge">{task.priority===0?"우선 처리":"확인 필요"}</small>{task.label} ↗</button>)}
         {!tasks.length && <p>{!status || status.unavailable?"서버 상태를 확인할 수 없어요.":"현재 확인 요청이 없어요."}</p>}
       </div>
       {admin && summary && <div className="petBrief">
@@ -135,7 +135,7 @@ export default function OperationsPet({resolvedTheme,settings,openPage,canAccess
         <button type="button" className="secondary" onClick={()=>save(null)}>위치 초기화</button>
       </div>
     </section>
-    {!open && !dragging && alert && dismissed!==alertKey && <div className="petBubble">
+    {!open && !dragging && alert && dismissed!==alertKey && <div className="petBubble" data-work={alert.priority===0?"urgent":"review"}>
       <button type="button" onClick={()=>{setDismissed(alertKey);follow(alert);}}>{alert.label} ↗</button>
       <button type="button" aria-label="말풍선 닫기" onClick={()=>{setDismissed(alertKey);trigger.current?.focus();}}>×</button>
     </div>}
